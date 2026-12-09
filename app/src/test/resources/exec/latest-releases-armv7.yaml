@@ -1,0 +1,124 @@
+---
+-
+  title: "Raspberry Pi"
+  desc: |
+    First generation Pis including Zero/W (armhf).
+    Pi 2 to Pi 3+ generations (armv7).
+    Pi 3 to Pi 5 generations (aarch64).
+  branch: v3.25
+  arch: armv7
+  version: 3.25.0
+  flavor: alpine-rpi
+  file: alpine-rpi-3.25.0-armv7.tar.gz
+  iso: alpine-rpi-3.25.0-armv7.tar.gz
+  date: 2026-12-03
+  time: 21:08:24
+  size: 70120769
+  sha256: 68fbf9aa4d90168296c370ceb8c14ed8942567669ddae101d09f60b63c12fa8f
+  sha512: 588dccb2833ca2d515cc4018ef335f4f8b6f6e72626f19bf8c82a8fc9c990ccaac5a74765ee94dc389373a9d8b0e3239ae76cf1e5390f9937a4f36f1ff4f6943
+-
+  title: "Raspberry Pi Disk Image"
+  desc: |
+    First generation Pis including Zero/W (armhf).
+    Pi 2 to Pi 3+ generations (armv7).
+    Pi 3 to Pi 5 generations (aarch64).
+  branch: v3.25
+  arch: armv7
+  version: 3.25.0
+  flavor: alpine-rpi
+  file: alpine-rpi-3.25.0-armv7.img.gz
+  iso: alpine-rpi-3.25.0-armv7.img.gz
+  date: 2026-12-03
+  time: 21:08:25
+  size: 70248513
+  sha256: 7412e919a8b46a21ff20dee8bdb646a55eef461b1a899b81709214c47c8422b9
+  sha512: 3f27a7da9bc9b908e428a82ca110ee1657ef201cac23e961ce5e8e82fe8fde8cd3ce6a8456e2c387575e048394ee7560d5fcea8f2ee4635a616efdcfd4cab734
+  extracted_size: 136314880
+  extracted_sha256: aef48cbe9a7788f071f0d0b777f5d8d2b61c0c755de69ad1a1873013a472b91b
+  extracted_sha512: ecd16b017c5873c52316e0522ef27db5fdfead17086acd7ae8aa86d29aa0e1b25b1ffbb9c54e50cb9670e30f11acf091e7492c18bd000cd55eb321fa48427f08
+-
+  title: "Mini root filesystem"
+  desc: |
+    Minimal root filesystem.
+    For use in containers
+    and minimal chroots.
+  branch: v3.25
+  arch: armv7
+  version: 3.25.0
+  flavor: alpine-minirootfs
+  file: alpine-minirootfs-3.25.0-armv7.tar.gz
+  iso: alpine-minirootfs-3.25.0-armv7.tar.gz
+  date: 2026-12-03
+  time: 21:08:31
+  size: 3195619
+  sha256: 0bfc1d72e51e9549422457c6af82d9372bf9eb843da3750a81b74af71b05cc8f
+  sha512: ce5848f46f71e3717884f254e2543857d6ad6de79a362cb36f8260309b7ebf153fb65fb6ab998ae61bf91f0a664196a07354bbf28c9ce179d3aa611b1c07c4de
+-
+  title: "Netboot"
+  desc: |
+    Kernel, initramfs and modloop for
+    netboot.
+    
+  branch: v3.25
+  arch: armv7
+  version: 3.25.0
+  flavor: alpine-netboot
+  file: alpine-netboot-3.25.0-armv7.tar.gz
+  iso: alpine-netboot-3.25.0-armv7.tar.gz
+  date: 2026-12-03
+  time: 21:09:09
+  size: 142590280
+  sha256: 88d7fe3f6c5a642a770379d9eba080053c812730c85123f06932fb0d7066e266
+  sha512: de7f04e17712026f6f25aa81da044b2070eae4fa5b68ebe8de5caee2091ddafe0f586671fd7d8bff131d60ef898e2fc78514abefe74b516ce3f05d4f543898c8
+-
+  title: "Standard"
+  desc: |
+    Alpine as it was intended.
+    Just enough to get you started.
+    Network connection is required.
+  branch: v3.25
+  arch: armv7
+  version: 3.25.0
+  flavor: alpine-standard
+  file: alpine-standard-3.25.0-armv7.iso
+  iso: alpine-standard-3.25.0-armv7.iso
+  date: 2026-12-03
+  time: 21:09:26
+  size: 140214272
+  sha256: 3c45bc8df2e2d172b211d402888f150b79a60fa1cdee29f5736f372b4249c893
+  sha512: d65754d022ad2e096a0fec67dc19dbc88cf350001e62bba1d38cd90718f689edf082ea33024037bda9a002899a73187d2709186fa72884e0475914c7751a8417
+-
+  title: "Virtual"
+  desc: |
+    Similar to standard.
+    Slimmed down kernel.
+    Optimized for virtual systems.
+  branch: v3.25
+  arch: armv7
+  version: 3.25.0
+  flavor: alpine-virt
+  file: alpine-virt-3.25.0-armv7.iso
+  iso: alpine-virt-3.25.0-armv7.iso
+  date: 2026-12-03
+  time: 21:09:36
+  size: 50262016
+  sha256: 775c7ffe3bad9a1ff4050b4fde005b63fbeb40a36ce1abeddb621942db0476e1
+  sha512: 4b8268ba5aea1790775d209a7ed9e20a29cbe9e24cdcf41fe611bb00bf002ca4fb0d9c1a9100f24848d561049b71fec7ce22a1f646cd4d1269f4d3d9f9e87c1f
+-
+  title: "Generic U-Boot"
+  desc: |
+    Has default LTS kernel.
+    Includes the U-Boot bootloader.
+    Tarball.
+    
+  branch: v3.25
+  arch: armv7
+  version: 3.25.0
+  flavor: alpine-uboot
+  file: alpine-uboot-3.25.0-armv7.tar.gz
+  iso: alpine-uboot-3.25.0-armv7.tar.gz
+  date: 2026-12-03
+  time: 21:09:57
+  size: 121140374
+  sha256: 7861ab8c2f303486887132803eaa7c763a0e0fe8a130e7993688c9d6bcb6d448
+  sha512: 19cf49eefa9bb035556f1e5c3dbed76392d869ff211cc3bd2a9c945ce14573ec1744166ed1599a67fb02c6d2f36baf86f400822b5a711c006c63169285c4c683

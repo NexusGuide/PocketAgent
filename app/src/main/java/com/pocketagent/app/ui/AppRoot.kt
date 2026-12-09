@@ -1,0 +1,106 @@
+package com.pocketagent.app.ui
+
+import android.net.Uri
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.unit.dp
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.animation.*
+import androidx.compose.animation.core.tween
+import com.pocketagent.app.ui.components.AppBackground
+import androidx.compose.ui.res.stringResource
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.NavType
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
+import com.pocketagent.app.PocketAgentApp
+import com.pocketagent.app.R
+import com.pocketagent.app.ui.screens.*
+
+object Routes {
+    fun project(name: String, tab: Int = 0) = "project/${Uri.encode(name)}?tab=$tab"
+    fun chat(id: Long) = "chat/$id"
+    fun editor(project: String, path: String) = "editor/${Uri.encode(project)}?path=${Uri.encode(path)}"
+    fun provider(id: String) = "provider/${Uri.encode(id)}"
+}
+
+@Composable
+fun AppRoot(openChat: Long? = null, onOpened: () -> Unit = {}) {
+    val nav = rememberNavController()
+    androidx.compose.runtime.LaunchedEffect(openChat) { if (openChat != null && openChat > 0) { nav.navigate(Routes.chat(openChat)); onOpened() } }
+    val app = PocketAgentApp.instance
+    val confirm by app.agent.confirm.collectAsStateWithLifecycle()
+
+    val start = remember { if (app.settings.state.value.onboardingDone) "home" else "onboarding" }
+    AppBackground {
+    NavHost(nav, startDestination = start,
+        enterTransition = { fadeIn(tween(280)) + slideIntoContainer(AnimatedContentTransitionScope.SlideDirection.Start, tween(320)) { it / 6 } },
+        exitTransition = { fadeOut(tween(200)) },
+        popEnterTransition = { fadeIn(tween(260)) },
+        popExitTransition = { fadeOut(tween(200)) + slideOutOfContainer(AnimatedContentTransitionScope.SlideDirection.End, tween(300)) { it / 6 } },
+    ) {
+        composable("onboarding") {
+            OnboardingScreen(nav) {
+                app.settings.update { it.copy(onboardingDone = true) }
+                nav.navigate("home") { popUpTo("onboarding") { inclusive = true } }
+            }
+        }
+        composable("home") { MainScreen(nav) }
+        composable("settings/advanced") { AdvancedSettingsScreen(nav) }
+        composable("accounts") { AccountsScreen(nav) }
+        composable("appearance") { AppearanceScreen(nav) }
+        composable("security") { SecurityScreen(nav) }
+        composable("execution") { ExecutionScreen(nav) }
+        composable("project/{name}?tab={tab}", arguments = listOf(navArgument("name") { type = NavType.StringType },
+            navArgument("tab") { type = NavType.IntType; defaultValue = 0 })) {
+            ProjectScreen(nav, it.arguments!!.getString("name")!!, it.arguments!!.getInt("tab"))
+        }
+        composable("chat/{id}", arguments = listOf(navArgument("id") { type = NavType.LongType })) {
+            ChatScreen(nav, it.arguments!!.getLong("id"))
+        }
+        composable("editor/{project}?path={path}", arguments = listOf(
+            navArgument("project") { type = NavType.StringType },
+            navArgument("path") { type = NavType.StringType; defaultValue = "" })) {
+            EditorScreen(nav, it.arguments!!.getString("project")!!, it.arguments!!.getString("path")!!)
+        }
+        composable("providers") { ProvidersScreen(nav) }
+        composable("provider/{id}", arguments = listOf(navArgument("id") { type = NavType.StringType })) {
+            ProviderEditScreen(nav, it.arguments!!.getString("id")!!)
+        }
+        composable("github") { GitHubScreen(nav) }
+        composable("settings") { SettingsHubScreen(nav) }
+        composable("mcp") { McpScreen(nav) }
+        composable("skills?project={project}", arguments = listOf(navArgument("project") { type = NavType.StringType; defaultValue = "" })) {
+            SkillsScreen(nav, it.arguments!!.getString("project")!!.ifBlank { null })
+        }
+        composable("memory?project={project}", arguments = listOf(navArgument("project") { type = NavType.StringType; defaultValue = "" })) {
+            MemoryScreen(nav, it.arguments!!.getString("project")!!.ifBlank { null })
+        }
+        composable("secrets") { SecretsScreen(nav) }
+        composable("termux") { ExecutionScreen(nav) }
+        composable("crashes") { CrashLogsScreen(nav) }
+        composable("tasks") { TasksScreen(nav) }
+        composable("rules?project={project}", arguments = listOf(navArgument("project") { type = NavType.StringType; defaultValue = "" })) {
+            RulesScreen(nav, it.arguments!!.getString("project")!!.ifBlank { null })
+        }
+    }
+
+    }
+    confirm?.let { c ->
+        AlertDialog(
+            onDismissRequest = { },
+            title = { Text(stringResource(R.string.confirm_title) + ": " + c.title) },
+            text = { androidx.compose.foundation.layout.Column(androidx.compose.ui.Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) { Text(c.message) } },
+            confirmButton = { TextButton(onClick = { app.agent.answerConfirm(true) }) { Text(stringResource(R.string.confirm_yes)) } },
+            dismissButton = { TextButton(onClick = { app.agent.answerConfirm(false) }) { Text(stringResource(R.string.cancel)) } },
+        )
+    }
+}

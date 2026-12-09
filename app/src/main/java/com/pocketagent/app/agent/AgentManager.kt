@@ -1,0 +1,658 @@
+package com.pocketagent.app.agent
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.provider.OpenableColumns
+import com.pocketagent.app.data.*
+import com.pocketagent.app.git.GitService
+import com.pocketagent.app.index.IndexManager
+import com.pocketagent.app.llm.*
+import com.pocketagent.app.mcp.McpManager
+import com.pocketagent.app.mcp.McpRoute
+import com.pocketagent.app.service.AgentService
+import com.pocketagent.app.termux.TermuxRunner
+import com.pocketagent.app.util.Mentions
+import com.pocketagent.app.workspace.ProjectRepo
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.json.*
+import java.io.File
+import java.util.Base64
+import java.util.UUID
+
+data class ConfirmRequest(val title: String, val message: String, val deferred: CompletableDeferred<Boolean>)
+data class SubProgress(val id: String, val task: String, val mode: String, val state: String, val status: String, val steps: Int)
+
+/** Conversation backend for one agent loop (a persisted chat or an in-memory sub-agent). */
+private interface LoopIo {
+    suspend fun history(): List<LlmMessage>
+    suspend fun onAssistant(r: LlmResult)
+    suspend fun onTool(tc: ToolCall, text: String, isError: Boolean)
+    suspend fun onChange(tc: ToolCall, change: FileChange, exec: ToolExecutor): String
+    suspend fun note(text: String, isError: Boolean = false)
+    fun setStatus(s: String)
+    fun beginStream()
+    fun onDelta(d: String)
+    fun endStream()
+}
+
+/**
+ * Runs the agent tool loop per chat in an app-wide scope; a foreground service ([AgentService]) keeps the
+ * process alive while anything runs. Supports sub-agents, MCP tools, checkpoints, @-mentions and a background queue.
+ */
+class AgentManager(
+    private val context: Context,
+    private val dao: ChatDao,
+    private val settings: SettingsStore,
+    private val secure: SecureStore,
+    private val projects: ProjectRepo,
+    val termux: TermuxRunner,
+    val exec: com.pocketagent.app.exec.ExecManager,
+    val mcp: McpManager,
+    val skills: SkillRepo,
+    val memory: MemoryStore,
+    val checkpoints: Checkpoints,
+    val indexes: IndexManager,
+) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val jobs = java.util.concurrent.ConcurrentHashMap<Long, Job>()
+    private val pendingChanges = java.util.concurrent.ConcurrentHashMap<Long, CompletableDeferred<Boolean>>()
+    private val callsSer = ListSerializer(ToolCall.serializer())
+    private val attSer = ListSerializer(Attachment.serializer())
+    private val subSemaphore = Semaphore(3)
+    private val queueMutex = Mutex()
+
+    val running = MutableStateFlow<Set<Long>>(emptySet())
+    val streaming = MutableStateFlow<Map<Long, String>>(emptyMap())
+    val status = MutableStateFlow<Map<Long, String>>(emptyMap())
+    val confirm = MutableStateFlow<ConfirmRequest?>(null)
+    val subagents = MutableStateFlow<Map<Long, List<SubProgress>>>(emptyMap())
+    /** "Add selection to chat": project → pending context snippet shown as a chip in the chat input. */
+    val pendingSelection = MutableStateFlow<Map<String, String>>(emptyMap())
+
+    @Volatile var appInForeground = false
+
+    fun isRunning(chatId: Long) = chatId in running.value
+    /** Fire-and-forget work that must survive leaving a screen (terminal commands, reindex…). */
+    fun background(block: suspend () -> Unit) = scope.launch { try { block() } catch (e: CancellationException) { throw e } catch (_: Exception) {} }
+    fun stop(chatId: Long) { jobs[chatId]?.cancel() }
+    fun stopAll() { jobs.values.forEach { it.cancel() }; scope.launch { dao.chatsInState("queued").forEach { dao.setTaskState(it.id, "stopped") } } }
+
+    fun answerConfirm(ok: Boolean) { confirm.value?.deferred?.complete(ok); confirm.value = null }
+
+    private val confirmMutex = Mutex()
+    suspend fun askConfirm(title: String, message: String): Boolean = confirmMutex.withLock {
+        val d = CompletableDeferred<Boolean>()
+        confirm.value = ConfirmRequest(title, message, d)
+        AgentService.notifyAttention(context, title)
+        try { d.await() } finally { if (confirm.value?.deferred === d) confirm.value = null }
+    }
+
+    // ------------------------------------------------------------------ tools wiring
+
+    fun executorFor(project: String) = ToolExecutor(
+        root = projects.dir(project),
+        githubToken = { secure.githubToken.value },
+        gitAuthor = { settings.state.value.let { it.gitAuthorName.ifBlank { secure.githubLogin ?: "" } to it.gitAuthorEmail } },
+        confirm = { t, m -> askConfirm(t, m) },
+        ext = ExtraTools(
+            root = projects.dir(project), skills = skills, memory = memory,
+            secrets = { secure.secrets.value },
+            confirm = { t, m -> askConfirm(t, m) },
+            autoApproveCommands = { settings.state.value.autoApproveCommands },
+            codebaseSearch = { q, k -> indexes.search(project, projects.dir(project), q, k) },
+            runCommand = { cmd, cwd, timeout, source, keep -> runInProject(project, cmd, cwd, timeout, source, keep).render() },
+            installPackages = { names -> installPackages(project, names) },
+            stopProcess = { id -> if (exec.runs.value.any { it.id == id && it.state == "running" }) { exec.stop(id); "Stopping $id." } else "No running process $id. Running: " + exec.running().joinToString { it.id + " " + it.cmd.take(40) }.ifEmpty { "none" } },
+            engineName = { exec.activeEngine()?.name?.lowercase() ?: "none" },
+            diagnosticsCommand = { diagnosticsCommand(project) },
+        ),
+    )
+
+    fun diagnosticsCommand(project: String): String? = projects.dir(project).let { ProjectConfig.get(it, "diagnostics") ?: ProjectConfig.guessDiagnostics(it) }
+
+    /** Runs a command in the project on the active engine (Termux or built-in Linux), streams it, and records it in the Terminal history. */
+    suspend fun runInProject(project: String, cmd: String, cwdRel: String = ".", timeout: Int? = null, source: String = "user", keepRunning: Boolean = false,
+                             onChunk: (String) -> Unit = {}): com.pocketagent.app.termux.CmdResult {
+        val root = projects.dir(project)
+        val cwd = File(root, cwdRel.trim().removePrefix("/").ifBlank { "." }).canonicalFile
+        if (!cwd.path.startsWith(root.canonicalPath)) return com.pocketagent.app.termux.CmdResult("", "", null, "cwd escapes the project")
+        val rel = cwd.relativeTo(root.canonicalFile).invariantSeparatorsPath.ifEmpty { "." }
+        val entryId = dao.insertTerminal(TerminalEntry(projectName = project, command = cmd, cwd = rel, source = source, running = true))
+        val started = System.currentTimeMillis()
+        val (_, r) = exec.run(project, cmd, cwd, timeout ?: settings.state.value.commandTimeout, keepRunning, source, onChunk = onChunk)
+        dao.updateTerminal(TerminalEntry(entryId, project, cmd, rel,
+            r.stdout.takeLast(60_000), r.stderr.takeLast(30_000), r.exitCode, r.error, source, false, started, r.durationMs))
+        return r
+    }
+
+    /** install_package: pkg (Termux) or apk (built-in). */
+    suspend fun installPackages(project: String?, names: List<String>): String {
+        val engine = exec.activeEngine() ?: return "No execution engine is set up (Settings → Execution)."
+        val cmd = try {
+            if (engine == com.pocketagent.app.exec.EngineKind.TERMUX) com.pocketagent.app.exec.PackageCommands.termux(names)
+            else com.pocketagent.app.exec.PackageCommands.alpine(com.pocketagent.app.exec.PackageCommands.toAlpine(names), update = true)
+        } catch (e: IllegalArgumentException) { return e.message ?: "invalid" }
+        val (_, r) = exec.run(project, cmd, null, 1800, false, "agent")
+        return r.render()
+    }
+
+    /** User tapped Accept/Reject on a diff card. */
+    fun decideChange(messageId: Long, accept: Boolean) {
+        val d = pendingChanges.remove(messageId)
+        if (d != null) { d.complete(accept); return }
+        scope.launch {
+            val m = dao.message(messageId) ?: return@launch
+            if (m.changeStatus != "pending") return@launch
+            val chat = dao.chat(m.chatId) ?: return@launch
+            if (accept) executorFor(chat.projectName).apply(AppJson.decodeFromString(FileChange.serializer(), m.changeJson ?: return@launch))
+            dao.updateMessage(m.copy(changeStatus = if (accept) "accepted" else "rejected",
+                content = m.content.ifEmpty { if (accept) "Applied by the user." else "Rejected by the user." }))
+        }
+    }
+
+    // ------------------------------------------------------------------ attachments
+
+    /** Copies a picked file into app storage; images are downscaled to ≤1568 px JPEG. */
+    suspend fun importAttachment(uri: Uri): Attachment = withContext(Dispatchers.IO) {
+        val cr = context.contentResolver
+        var name = "file"
+        cr.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c -> if (c.moveToFirst()) name = c.getString(0) ?: name }
+        val mime = cr.getType(uri) ?: "application/octet-stream"
+        val dir = File(context.filesDir, "attachments").apply { mkdirs() }
+        if (mime.startsWith("image/")) {
+            val bytes = cr.openInputStream(uri)!!.use { it.readBytes() }
+            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+            var sample = 1
+            while (maxOf(opts.outWidth, opts.outHeight) / sample > 3000) sample *= 2
+            val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+                ?: throw IllegalArgumentException("Cannot decode image")
+            val scale = minOf(1f, 1568f / maxOf(bmp.width, bmp.height))
+            val scaled = if (scale < 1f) Bitmap.createScaledBitmap(bmp, (bmp.width * scale).toInt(), (bmp.height * scale).toInt(), true) else bmp
+            val f = File(dir, UUID.randomUUID().toString() + ".jpg")
+            f.outputStream().use { scaled.compress(Bitmap.CompressFormat.JPEG, 85, it) }
+            Attachment(name, "image/jpeg", f.path)
+        } else {
+            val f = File(dir, UUID.randomUUID().toString() + "_" + name.replace(Regex("[^A-Za-z0-9._-]"), "_"))
+            cr.openInputStream(uri)!!.use { inp -> f.outputStream().use { inp.copyTo(it) } }
+            Attachment(name, mime, f.path)
+        }
+    }
+
+    // ------------------------------------------------------------------ mentions → context
+
+    suspend fun resolveMentions(project: String, text: String): String = withContext(Dispatchers.IO) {
+        val root = projects.dir(project)
+        val ex = executorFor(project)
+        val sb = StringBuilder()
+        val plain = text.replace(Regex("@(file|folder|web|docs|git|diff|codebase|selection)(:\\S+)?"), " ").trim()
+        for (m in Mentions.parse(text)) {
+            try {
+                when (m.kind) {
+                    "file" -> m.arg?.let { p -> sb.append("\n<file path=\"$p\">\n").append(ex.execute("read_file", buildJsonObject { put("path", p) }.toString()).text.take(40_000)).append("\n</file>\n") }
+                    "folder" -> m.arg?.let { p ->
+                        val dir = File(root, p)
+                        sb.append("\n<folder path=\"$p\">\n").append(ex.execute("list_dir", buildJsonObject { put("path", p); put("recursive", true) }.toString()).text)
+                        var budget = 40_000
+                        dir.walkTopDown().onEnter { it.name !in setOf(".git", "build", "node_modules") }.filter { it.isFile && it.length() < 20_000 }.take(40).forEach { f ->
+                            if (budget <= 0) return@forEach
+                            val t = runCatching { f.readText() }.getOrNull() ?: return@forEach
+                            if (t.contains('\u0000')) return@forEach
+                            sb.append("\n--- ${f.relativeTo(root).invariantSeparatorsPath} ---\n").append(t.take(budget)); budget -= t.length
+                        }
+                        sb.append("\n</folder>\n")
+                    }
+                    "git" -> if (GitService.isRepo(root)) {
+                        val d = GitService.diff(root, false) + GitService.diff(root, true)
+                        sb.append("\n<git_diff>\n").append(d.ifBlank { "(no changes)" }.take(40_000)).append("\n</git_diff>\n")
+                    }
+                    "web", "docs" -> m.arg?.let { u -> sb.append("\n<${m.kind} url=\"$u\">\n").append(ex.execute("fetch_url", buildJsonObject { put("url", u) }.toString()).text.take(30_000)).append("\n</${m.kind}>\n") }
+                    "codebase" -> sb.append("\n<codebase_search query=\"${plain.take(200)}\">\n").append(indexes.search(project, root, plain.ifBlank { text }, 8)).append("\n</codebase_search>\n")
+                    "selection" -> pendingSelection.value[project]?.let { sb.append("\n<selection>\n").append(it).append("\n</selection>\n") }
+                }
+            } catch (e: Exception) { sb.append("\n(could not resolve ${m.raw}: ${e.message})\n") }
+        }
+        sb.toString().trim()
+    }
+
+    // ------------------------------------------------------------------ public entry points
+
+    fun send(chatId: Long, text: String, attachments: List<Attachment> = emptyList(), selection: String? = null) {
+        if (isRunning(chatId)) return
+        start(chatId) {
+            val chat0 = dao.chat(chatId) ?: return@start
+            status.update { it + (chatId to "context") }
+            val general = isGeneral(chat0.projectName)
+            var extra = if (general) "" else resolveMentions(chat0.projectName, text)
+            if (selection != null && "@selection" !in text) extra = "<selection>\n$selection\n</selection>\n$extra"
+            attachments.filterNot { it.mime.startsWith("image/") }.forEach { a ->
+                val t = runCatching { File(a.path).readText() }.getOrNull()
+                if (t != null && !t.take(4000).contains('\u0000')) extra += "\n<attached_file name=\"${a.name}\">\n${t.take(60_000)}\n</attached_file>\n"
+            }
+            val msgId = dao.insertMessage(MessageEntity(chatId = chatId, role = "user", content = text, extraContext = extra.trim().ifBlank { null },
+                attachmentsJson = if (attachments.isEmpty()) null else AppJson.encodeToString(attSer, attachments)))
+            if (selection != null) pendingSelection.update { it - chat0.projectName }
+            if (!general) makeCheckpoint(chat0.projectName, chatId, msgId)
+            dao.chat(chatId)?.let { c ->
+                val title = if (c.title.isBlank() || c.title == NEW_CHAT) text.lineSequence().first().take(48) else c.title
+                dao.updateChat(c.copy(title = title, updatedAt = System.currentTimeMillis()))
+            }
+            runMain(chatId)
+        }
+    }
+
+    private suspend fun makeCheckpoint(project: String, chatId: Long, msgId: Long) {
+        status.update { it + (chatId to "checkpoint") }
+        val ok = withContext(Dispatchers.IO) { runCatching { checkpoints.create(projects.dir(project), chatId, msgId) }.getOrDefault(false) }
+        if (ok) dao.message(msgId)?.let { dao.updateMessage(it.copy(hasCheckpoint = true)) }
+    }
+
+    /** Queues a task that runs in the background (foreground service) and notifies when done. */
+    suspend fun enqueueBackground(project: String, prompt: String, mode: String = "agent"): Long {
+        val p = secure.providers.value.firstOrNull()
+        val id = dao.insertChat(ChatEntity(projectName = project, title = "⏱ " + prompt.lineSequence().first().take(46), providerId = p?.id, model = p?.model,
+            mode = mode, background = true, taskState = "queued"))
+        val extra = resolveMentions(project, prompt).ifBlank { null }
+        dao.insertMessage(MessageEntity(chatId = id, role = "user", content = prompt, extraContext = extra))
+        AgentService.ensureStarted(context)
+        pump()
+        return id
+    }
+
+    /** Starts queued background tasks (max 2 concurrently). Also called on app start. */
+    fun pump() {
+        scope.launch {
+            queueMutex.withLock {
+                val runningBg = dao.chatsInState("running").count { it.id in running.value }
+                dao.chatsInState("running").filter { it.id !in running.value }.forEach { dao.setTaskState(it.id, "stopped") }
+                val queued = dao.chatsInState("queued")
+                queued.take((2 - runningBg).coerceAtLeast(0)).forEach { c ->
+                    dao.setTaskState(c.id, "running")
+                    val first = dao.messages(c.id).firstOrNull { it.role == "user" }
+                    if (first != null && !first.hasCheckpoint) makeCheckpoint(c.projectName, c.id, first.id)
+                    start(c.id) { runMain(c.id) }
+                }
+            }
+        }
+    }
+
+    private fun start(chatId: Long, body: suspend () -> Unit) {
+        var outcome = "done"
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            try {
+                body()
+            } catch (e: CancellationException) {
+                outcome = "stopped"
+                withContext(NonCancellable) { dao.insertMessage(MessageEntity(chatId = chatId, role = "system", content = "⏹ stopped")) }
+            } catch (e: Exception) {
+                outcome = "failed"
+                dao.insertMessage(MessageEntity(chatId = chatId, role = "system", content = "⚠ ${e.message ?: e.javaClass.simpleName}", isError = true))
+            } finally {
+                withContext(NonCancellable) {
+                    dao.messages(chatId).filter { it.changeStatus == "pending" && it.content.isEmpty() }.forEach {
+                        pendingChanges.remove(it.id)
+                        dao.updateMessage(it.copy(changeStatus = "rejected", content = "Cancelled: the user stopped the agent before reviewing this change.", isError = true))
+                    }
+                    val chat = dao.chat(chatId)
+                    if (chat?.background == true) dao.setTaskState(chatId, outcome)
+                    if (chat != null && (chat.background || !appInForeground)) {
+                        val last = dao.messages(chatId).lastOrNull { it.role == "assistant" && it.content.isNotBlank() }?.content ?: ""
+                        AgentService.notifyFinished(context, chat, outcome, last.take(200))
+                    }
+                }
+                streaming.update { it - chatId }
+                status.update { it - chatId }
+                subagents.update { it - chatId }
+                running.update { it - chatId }
+                jobs.remove(chatId)
+                pump()
+            }
+        }
+        jobs[chatId] = job
+        running.update { it + chatId }
+        AgentService.ensureStarted(context)
+        job.start()
+    }
+
+    fun compactNow(chatId: Long) {
+        if (isRunning(chatId)) return
+        start(chatId) { compact(chatId, force = true) }
+    }
+
+    suspend fun restoreCheckpoint(messageId: Long): Int {
+        val m = dao.message(messageId) ?: error("message not found")
+        val chat = dao.chat(m.chatId) ?: error("chat not found")
+        check(!isRunning(chat.id)) { "Stop the agent first" }
+        val n = withContext(Dispatchers.IO) { checkpoints.restore(projects.dir(chat.projectName), chat.id, messageId) }
+        dao.insertMessage(MessageEntity(chatId = chat.id, role = "system", content = "⏪ checkpoint restored ($n files) — project is back to its state before: “${m.content.take(60)}”"))
+        return n
+    }
+
+    // ------------------------------------------------------------------ LLM helpers
+
+    private fun clientFor(chat: ChatEntity): Pair<LlmClient, String> {
+        val p = secure.provider(chat.providerId) ?: secure.providers.value.firstOrNull()
+            ?: throw LlmException("No AI provider configured. Add one in Providers.")
+        return LlmClients.forProvider(p) to (chat.model?.ifBlank { null } ?: p.model)
+    }
+
+    /** Single-shot completion without tools (inline edit, autocomplete, commit messages, smart apply). */
+    suspend fun quick(providerId: String?, model: String?, system: String, user: String, maxTokens: Int = 4096, onDelta: (String) -> Unit = {}): String {
+        val p = secure.provider(providerId?.ifBlank { null }) ?: secure.providers.value.firstOrNull() ?: throw LlmException("No AI provider configured.")
+        val m = model?.ifBlank { null } ?: p.model
+        return LlmClients.forProvider(p).complete(LlmRequest(m, system, listOf(LlmMessage("user", user)), maxTokens = maxTokens), onDelta).text
+    }
+
+    private fun loadImages(m: MessageEntity): List<ImagePart> = m.attachmentsJson?.let { j ->
+        runCatching { AppJson.decodeFromString(attSer, j) }.getOrDefault(emptyList()).filter { it.mime.startsWith("image/") }.mapNotNull { a ->
+            runCatching { ImagePart(a.mime, Base64.getEncoder().encodeToString(File(a.path).readBytes())) }.getOrNull()
+        }
+    } ?: emptyList()
+
+    private fun toLlm(m: MessageEntity, withImages: Boolean): LlmMessage? = when (m.role) {
+        "user" -> LlmMessage("user", if (m.extraContext.isNullOrBlank()) m.content else m.content + "\n\n# Attached context\n" + m.extraContext,
+            images = if (withImages) loadImages(m) else emptyList())
+        "assistant" -> LlmMessage("assistant", m.content, m.toolCallsJson?.let { AppJson.decodeFromString(callsSer, it) } ?: emptyList())
+        "tool" -> LlmMessage("tool", m.content, toolCallId = m.toolCallId, toolName = m.toolName)
+        else -> null
+    }
+
+    /** Ensures every assistant tool call has a matching tool result (e.g. after a stop). */
+    private fun sanitize(list: List<LlmMessage>): List<LlmMessage> {
+        val out = mutableListOf<LlmMessage>()
+        var i = 0
+        while (i < list.size) {
+            val m = list[i]; out.add(m); i++
+            if (m.role == "assistant" && m.toolCalls.isNotEmpty()) {
+                val results = mutableListOf<LlmMessage>()
+                while (i < list.size && list[i].role == "tool") { results.add(list[i]); i++ }
+                val ids = results.map { it.toolCallId }.toSet()
+                out.addAll(results.filter { r -> m.toolCalls.any { it.id == r.toolCallId } })
+                m.toolCalls.filter { it.id !in ids }.forEach { out.add(LlmMessage("tool", "(not executed: interrupted)", toolCallId = it.id, toolName = it.name)) }
+            }
+        }
+        return out.filterNot { it.role == "tool" && out.none { a -> a.role == "assistant" && a.toolCalls.any { tc -> tc.id == it.toolCallId } } }
+    }
+
+    private fun estimateTokens(list: List<MessageEntity>) = list.sumOf { it.content.length + (it.toolCallsJson?.length ?: 0) + (it.extraContext?.length ?: 0) } / 3.5
+
+    private fun relevantPaths(history: List<LlmMessage>): Set<String> {
+        val out = mutableSetOf<String>()
+        history.forEach { m ->
+            m.toolCalls.forEach { tc -> runCatching { (AppJson.parseToJsonElement(tc.arguments).jsonObject["path"] as? JsonPrimitive)?.contentOrNull?.let { out += it } } }
+            if (m.role == "user") Mentions.parse(m.content).filter { it.kind == "file" || it.kind == "folder" }.mapNotNull { it.arg }.forEach { out += it }
+        }
+        return out
+    }
+
+    private fun generalPrompt(): String = buildString {
+        appendLine("You are Pocket Agent, a helpful, precise AI assistant in a mobile chat app. Reply in the user's language. Use Markdown; put code in fenced blocks with a language tag.")
+        val g = memory.read("global", null).take(3000)
+        if (g.isNotBlank()) { appendLine(); appendLine("# What the user asked you to remember"); appendLine(g) }
+        settings.state.value.globalRules.takeIf { it.isNotBlank() }?.let { appendLine(); appendLine("# User rules"); appendLine(it) }
+    }
+
+    private fun systemPrompt(chat: ChatEntity, mode: AgentMode, isSub: Boolean, history: List<LlmMessage>, mcpCount: Int): String {
+        val root = projects.dir(chat.projectName)
+        val top = root.listFiles()?.sortedBy { it.name }?.take(60)?.joinToString(", ") { if (it.isDirectory) it.name + "/" else it.name } ?: ""
+        val modeText = when (mode) {
+            AgentMode.ASK -> "MODE: ASK. Answer questions about the code. You can only use read-only tools; do not attempt to modify files."
+            AgentMode.PLAN -> "MODE: PLAN. Investigate the code with read-only tools and then produce a clear, numbered implementation plan (files to change, what to change, risks). Do NOT modify any files."
+            AgentMode.AGENT -> "MODE: AGENT. You may read and modify files, run git operations, commands and use GitHub/MCP tools to complete the task end-to-end. Prefer edit_file for small changes and write_file for new files. Always read a file before editing it. The user reviews each file change and may reject it. Push, PR creation, commands and non-GET HTTP requests may require user confirmation."
+        }
+        val sk = skills.list(root)
+        val mem = memory.read("project", root).take(6000)
+        val gmem = memory.read("global", null).take(4000)
+        val rules = Rules.buildPrompt(root, settings.state.value.globalRules, relevantPaths(history))
+        return buildString {
+            appendLine("You are Pocket Agent, an expert AI software engineer (like Cursor's agent) working inside a code project on the user's Android phone.")
+            if (isSub) appendLine("You are a SUB-AGENT: complete the delegated task autonomously, then reply with a concise summary of what you found/changed (files, results). Do not ask questions.")
+            appendLine("You interact with the project only through the provided tools. Paths are relative to the project root. Be concise. Reply in the user's language.")
+            appendLine(modeText)
+            appendLine()
+            appendLine("Project: ${chat.projectName}")
+            appendLine("Git repository: ${if (GitService.isRepo(root)) "yes" else "no"}")
+            appendLine("Top-level entries: $top")
+            appendLine("Shell: " + exec.describeForAgent() + " For dev servers use run_command with keep_running=true, then stop_process(id).")
+            appendLine("Use codebase_search to locate code by meaning before reading files; search_code for exact text.")
+            if (mcpCount > 0) appendLine("MCP tools (named server__tool) are available from the user's MCP servers.")
+            appendLine("For a GitHub issue task: read the issue, create a branch (e.g. fix/issue-N), make the changes, git_commit, then github_create_pr with 'Fixes #N' in the body.")
+            if (!isSub && mode != AgentMode.ASK) appendLine("For large tasks you can delegate independent parts with spawn_subagent (they run in parallel).")
+            if (sk.isNotEmpty()) {
+                appendLine(); appendLine("# Skills (call load_skill(name) and follow it when a task matches):")
+                sk.forEach { appendLine("- ${it.name}: ${it.description}") }
+            }
+            if (rules.isNotBlank()) { appendLine(); appendLine(rules) }
+            if (gmem.isNotBlank() || mem.isNotBlank()) {
+                appendLine(); appendLine("# Memory (from earlier sessions; update with memory_write when you learn durable facts)")
+                if (gmem.isNotBlank()) { appendLine("## Global"); appendLine(gmem) }
+                if (mem.isNotBlank()) { appendLine("## Project"); appendLine(mem) }
+            }
+            if (!isSub && !chat.summary.isNullOrBlank()) { appendLine(); appendLine("# Summary of earlier conversation (compacted):"); appendLine(chat.summary) }
+        }
+    }
+
+    // ------------------------------------------------------------------ loops
+
+    private inner class ChatIo(val chatId: Long) : LoopIo {
+        override suspend fun history(): List<LlmMessage> {
+            val msgs = dao.messages(chatId).filter { !it.compacted }
+            val lastImgUsers = msgs.filter { it.role == "user" && it.attachmentsJson != null }.takeLast(3).map { it.id }.toSet()
+            return sanitize(msgs.mapNotNull { toLlm(it, it.id in lastImgUsers) })
+        }
+        override suspend fun onAssistant(r: LlmResult) {
+            dao.insertMessage(MessageEntity(chatId = chatId, role = "assistant", content = r.text,
+                toolCallsJson = if (r.toolCalls.isEmpty()) null else AppJson.encodeToString(callsSer, r.toolCalls),
+                inputTokens = r.inputTokens, outputTokens = r.outputTokens))
+            addTokens(r.inputTokens, r.outputTokens)
+        }
+        suspend fun addTokens(i: Long, o: Long) {
+            dao.chat(chatId)?.let { c -> dao.updateChat(c.copy(inputTokens = c.inputTokens + i, outputTokens = c.outputTokens + o, updatedAt = System.currentTimeMillis())) }
+        }
+        override suspend fun onTool(tc: ToolCall, text: String, isError: Boolean) {
+            dao.insertMessage(MessageEntity(chatId = chatId, role = "tool", toolCallId = tc.id, toolName = tc.name, toolArgs = tc.arguments, content = text, isError = isError))
+        }
+        override suspend fun onChange(tc: ToolCall, change: FileChange, exec: ToolExecutor): String {
+            val auto = settings.state.value.autoApprove
+            val id = dao.insertMessage(MessageEntity(chatId = chatId, role = "tool", toolCallId = tc.id, toolName = tc.name, toolArgs = tc.arguments,
+                content = "", changeJson = AppJson.encodeToString(FileChange.serializer(), change), changeStatus = if (auto) "accepted" else "pending"))
+            val accepted = if (auto) true else {
+                setStatus("awaiting_approval")
+                AgentService.notifyAttention(context, change.path)
+                val d = CompletableDeferred<Boolean>()
+                pendingChanges[id] = d
+                try { d.await() } finally { pendingChanges.remove(id) }
+            }
+            val resultText = if (accepted) {
+                try {
+                    exec.apply(change)
+                    when (change.kind) {
+                        "delete" -> "Deleted ${change.path}."
+                        "write" -> "Wrote ${change.path} (${change.newText?.lines()?.size ?: 0} lines). User accepted."
+                        else -> "Edited ${change.path}. User accepted."
+                    }
+                } catch (e: Exception) { "Error applying change: ${e.message}" }
+            } else "User REJECTED this change to ${change.path}. Do not retry the same change; ask or adjust."
+            dao.message(id)?.let { dao.updateMessage(it.copy(content = resultText, changeStatus = if (accepted) "accepted" else "rejected", isError = !accepted)) }
+            return resultText
+        }
+        override suspend fun note(text: String, isError: Boolean) { dao.insertMessage(MessageEntity(chatId = chatId, role = "system", content = text, isError = isError)) }
+        override fun setStatus(s: String) { status.update { it + (chatId to s) } }
+        override fun beginStream() { streaming.update { it + (chatId to "") } }
+        override fun onDelta(d: String) { streaming.update { m -> m + (chatId to (m[chatId] ?: "") + d) } }
+        override fun endStream() { streaming.update { it - chatId } }
+    }
+
+    private inner class SubIo(val parent: ChatIo, val subId: String, task: String, val modeKey: String) : LoopIo {
+        val msgs = mutableListOf(LlmMessage("user", task))
+        var steps = 0
+        private fun upd(f: (SubProgress) -> SubProgress) = subagents.update { m ->
+            m + (parent.chatId to (m[parent.chatId] ?: emptyList()).map { if (it.id == subId) f(it) else it })
+        }
+        override suspend fun history() = sanitize(msgs)
+        override suspend fun onAssistant(r: LlmResult) {
+            msgs += LlmMessage("assistant", r.text, r.toolCalls); steps++
+            parent.addTokens(r.inputTokens, r.outputTokens)
+            upd { it.copy(steps = steps) }
+        }
+        override suspend fun onTool(tc: ToolCall, text: String, isError: Boolean) { msgs += LlmMessage("tool", text, toolCallId = tc.id, toolName = tc.name) }
+        override suspend fun onChange(tc: ToolCall, change: FileChange, exec: ToolExecutor): String {
+            val r = parent.onChange(tc.copy(id = "sub-$subId-${tc.id}", name = "🤖 " + tc.name), change, exec)
+            msgs += LlmMessage("tool", r, toolCallId = tc.id, toolName = tc.name)
+            return r
+        }
+        override suspend fun note(text: String, isError: Boolean) { upd { it.copy(status = text) } }
+        override fun setStatus(s: String) { upd { it.copy(status = s) } }
+        override fun beginStream() {}
+        override fun onDelta(d: String) {}
+        override fun endStream() {}
+    }
+
+    private suspend fun runMain(chatId: Long) {
+        val chat = dao.chat(chatId) ?: return
+        loop(ChatIo(chatId), chatId, null, AgentMode.of(chat.mode))
+    }
+
+    /** Runs one sub-agent (bounded by a 3-permit semaphore) and returns (summary, isError). */
+    private suspend fun runSubagent(parent: ChatIo, parentMode: AgentMode, tc: ToolCall): Pair<String, Boolean> {
+        val a = runCatching { AppJson.parseToJsonElement(tc.arguments).jsonObject }.getOrNull()
+        val task = (a?.get("task") as? JsonPrimitive)?.contentOrNull ?: return "task required" to true
+        val req = AgentMode.of((a["mode"] as? JsonPrimitive)?.contentOrNull ?: parentMode.key)
+        val mode = if (req.ordinal > parentMode.ordinal) parentMode else req   // never more permissive than parent
+        val subId = UUID.randomUUID().toString().take(6)
+        subagents.update { m -> m + (parent.chatId to (m[parent.chatId] ?: emptyList()) + SubProgress(subId, task.take(140), mode.key, "queued", "", 0)) }
+        val io = SubIo(parent, subId, task, mode.key)
+        return try {
+            val text = subSemaphore.withPermit {
+                subagents.update { m -> m + (parent.chatId to (m[parent.chatId] ?: emptyList()).map { if (it.id == subId) it.copy(state = "running") else it }) }
+                loop(io, parent.chatId, parent, mode)
+            }
+            subagents.update { m -> m + (parent.chatId to (m[parent.chatId] ?: emptyList()).map { if (it.id == subId) it.copy(state = "done") else it }) }
+            "Sub-agent ($subId, ${mode.key}, ${io.steps} steps) result:\n" + text.ifBlank { "(no summary)" } to false
+        } catch (e: CancellationException) { throw e } catch (e: Exception) {
+            subagents.update { m -> m + (parent.chatId to (m[parent.chatId] ?: emptyList()).map { if (it.id == subId) it.copy(state = "error", status = e.message ?: "") else it }) }
+            "Sub-agent failed: ${e.message}" to true
+        }
+    }
+
+    /** The agent loop. [subParent] != null → this is a sub-agent (no compaction, no further spawning). */
+    private suspend fun loop(io: LoopIo, chatId: Long, subParent: ChatIo?, mode: AgentMode): String {
+        val isSub = subParent != null
+        val maxSteps = settings.state.value.maxSteps.coerceIn(1, 200).let { if (isSub) minOf(it, 30) else it }
+        var lastText = ""
+        for (step in 1..maxSteps) {
+            currentCoroutineContext().ensureActive()
+            if (!isSub) try { compact(chatId, force = false) } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                io.note("⚠ compaction failed: ${e.message}", true)
+            }
+            val chat = dao.chat(chatId) ?: return lastText
+            val (client, model) = clientFor(chat)
+            val history = io.history()
+            val general = isGeneral(chat.projectName)
+            val routes: Map<String, McpRoute> = if (mode == AgentMode.AGENT && !general) try { mcp.agentTools() } catch (e: Exception) { emptyMap() } else emptyMap()
+            val tools = if (general) emptyList() else ToolSpecs.forMode(mode).filter { !isSub || it.name != "spawn_subagent" } + mcp.specs(routes)
+            io.setStatus("thinking"); io.beginStream()
+            val result = try {
+                client.complete(LlmRequest(model, if (general) generalPrompt() else systemPrompt(chat, mode, isSub, history, routes.size), history, tools)) { io.onDelta(it) }
+            } finally { io.endStream() }
+            io.onAssistant(result)
+            if (result.text.isNotBlank()) lastText = result.text
+            if (result.toolCalls.isEmpty()) return lastText
+
+            val exec = executorFor(chat.projectName)
+            coroutineScope {
+                val parentIo = io as? ChatIo
+                val spawns = if (!isSub && parentIo != null) result.toolCalls.filter { it.name == "spawn_subagent" }
+                    .associate { tc -> tc.id to async { runSubagent(parentIo, mode, tc) } } else emptyMap()
+                if (spawns.isNotEmpty()) io.setStatus("subagents")
+                for (tc in result.toolCalls) {
+                    currentCoroutineContext().ensureActive()
+                    val sp = spawns[tc.id]
+                    if (sp != null) { val (t, err) = sp.await(); io.onTool(tc, t, err); continue }
+                    if (tc.name == "spawn_subagent") { io.onTool(tc, "Sub-agents cannot spawn further sub-agents; do the work yourself.", true); continue }
+                    io.setStatus(tc.name)
+                    executeOne(io, exec, tc, mode, routes)
+                }
+            }
+        }
+        io.note("⚠ max steps ($maxSteps) reached")
+        return lastText
+    }
+
+    private suspend fun executeOne(io: LoopIo, exec: ToolExecutor, tc: ToolCall, mode: AgentMode, routes: Map<String, McpRoute>) {
+        val route = routes[tc.name]
+        if (mode != AgentMode.AGENT && tc.name !in ToolSpecs.READ_ONLY) {
+            io.onTool(tc, "Tool '${tc.name}' is not allowed in ${mode.key} mode.", true); return
+        }
+        if (route != null) {
+            if (route.server.requiresApproval(route.tool.name) && !askConfirm("MCP · ${route.server.name}", "${route.tool.name}\n\n${tc.arguments.take(1200)}")) {
+                io.onTool(tc, "User declined this MCP tool call.", true); return
+            }
+            val args = runCatching { AppJson.parseToJsonElement(tc.arguments.ifBlank { "{}" }).jsonObject }.getOrDefault(buildJsonObject { })
+            val (t, err) = try { mcp.call(route, args) } catch (e: CancellationException) { throw e } catch (e: Exception) { "MCP error: ${e.message}" to true }
+            io.onTool(tc, if (t.length > 24_000) t.take(24_000) + "\n...[truncated]" else t, err); return
+        }
+        val out = exec.execute(tc.name, tc.arguments)
+        if (out.change == null) io.onTool(tc, out.text, out.isError) else io.onChange(tc, out.change, exec)
+    }
+
+    /** Summarizes older messages into chat.summary when the context gets too long. */
+    private suspend fun compact(chatId: Long, force: Boolean) {
+        val chat = dao.chat(chatId) ?: return
+        val active = dao.messages(chatId).filter { !it.compacted && it.role != "system" }
+        val limit = settings.state.value.contextTokens
+        if (!force && estimateTokens(active) < limit) return
+        val keep = if (force) 2 else 6
+        val cut = (1..(active.size - keep)).lastOrNull { active[it].role == "user" || active[it].role == "assistant" } ?: return
+        val old = active.subList(0, cut)
+        if (old.isEmpty()) return
+        status.update { it + (chatId to "compacting") }
+        val (client, model) = clientFor(chat)
+        val transcript = buildString {
+            old.forEach { m ->
+                when (m.role) {
+                    "user" -> appendLine("USER: ${m.content.take(4000)}")
+                    "assistant" -> { appendLine("ASSISTANT: ${m.content.take(4000)}"); m.toolCallsJson?.let { appendLine("  tool calls: ${it.take(1500)}") } }
+                    "tool" -> appendLine("TOOL ${m.toolName}: ${m.content.take(1500)}")
+                }
+            }
+        }.takeLast(120_000)
+        val res = client.complete(LlmRequest(model,
+            "You compress coding-agent conversations. Write a dense summary preserving: user goals, decisions, files touched and their current state, important code facts, open TODOs. Max ~600 words.",
+            listOf(LlmMessage("user", (chat.summary?.let { "Previous summary:\n$it\n\n" } ?: "") + "Conversation to summarize:\n$transcript")),
+            maxTokens = 2048)) { }
+        dao.markCompacted(chatId, active[cut].id)
+        dao.updateChat(chat.copy(summary = res.text, inputTokens = chat.inputTokens + res.inputTokens, outputTokens = chat.outputTokens + res.outputTokens))
+        dao.insertMessage(MessageEntity(chatId = chatId, role = "system", content = "🗜 context compacted (${old.size} messages summarized)"))
+    }
+
+    /** Runs diagnostics; when they fail, starts an Agent chat that fixes errors in a loop. Returns chat id or null if clean. */
+    suspend fun fixErrors(project: String): Pair<Long?, String> {
+        val cmd = diagnosticsCommand(project) ?: return null to "No diagnostics command"
+        val r = runInProject(project, cmd, ".", null, "diagnostics")
+        if (r.ok) return null to "✓ diagnostics passed"
+        if (r.error != null && r.exitCode == null) return null to r.render()
+        val p = secure.providers.value.firstOrNull()
+        val id = dao.insertChat(ChatEntity(projectName = project, title = "🩺 Fix errors", providerId = p?.id, model = p?.model, mode = "agent"))
+        val prompt = "The diagnostics command `$cmd` fails (exit ${r.exitCode}). Fix the errors.\n\n```\n${(r.stdout + "\n" + r.stderr).trim().takeLast(12_000)}\n```\n\n" +
+            "After fixing, call run_diagnostics again and repeat until it passes (at most 5 rounds). Then summarize the fixes."
+        send(id, prompt)
+        return id to "started"
+    }
+
+    companion object {
+        const val NEW_CHAT = ""
+        /** projectName of general (non-project) chats in the Chat section. Not a valid project name. */
+        const val GENERAL = ":chat"
+        fun isGeneral(project: String) = project == GENERAL
+    }
+}

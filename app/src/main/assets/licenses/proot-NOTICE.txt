@@ -1,0 +1,1 @@
+proot (GPL-2.0) — https://github.com/termux/proot — binaries from the Termux package repository (proot 5.1.107.104, libtalloc 2.5.0 LGPL-3.0, libandroid-shmem BSD-3). Source: https://github.com/termux/termux-packages

@@ -1,0 +1,314 @@
+package com.pocketagent.app.ui.screens
+
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.biometric.BiometricManager
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.NavController
+import com.pocketagent.app.BuildConfig
+import com.pocketagent.app.MainActivity
+import com.pocketagent.app.PocketAgentApp
+import com.pocketagent.app.R
+import com.pocketagent.app.exec.TermuxCheck
+import com.pocketagent.app.llm.ProviderType
+import com.pocketagent.app.ui.Routes
+import com.pocketagent.app.ui.components.*
+import com.pocketagent.app.ui.theme.Accents
+import com.pocketagent.app.ui.theme.LocalGlass
+
+private data class HubRow(val key: String, val title: String, val subtitle: String, val icon: androidx.compose.ui.graphics.vector.ImageVector, val tint: Color, val onClick: () -> Unit)
+
+@Composable
+fun SettingsHubScreen(nav: NavController) {
+    val app = PocketAgentApp.instance
+    val s by app.settings.state.collectAsStateWithLifecycle()
+    val providers by app.secure.providers.collectAsStateWithLifecycle()
+    val gh by app.secure.githubToken.collectAsStateWithLifecycle()
+    var query by remember { mutableStateOf("") }
+    var langDialog by remember { mutableStateOf(false) }
+    var about by remember { mutableStateOf(false) }
+    val g = LocalGlass.current
+    val cs = MaterialTheme.colorScheme
+    val engine = remember(s.engine, s.termuxConnected) { app.exec.activeEngine() }
+    val name = s.gitAuthorName.ifBlank { app.secure.githubLogin ?: stringResource(R.string.app_name) }
+    val langLabel = when (s.language) { "fa" -> "فارسی"; "en" -> "English"; else -> stringResource(R.string.lang_system) }
+
+    val groups: List<List<HubRow>> = listOf(
+        listOf(
+            HubRow("providers", stringResource(R.string.providers_models), stringResource(R.string.n_connected, providers.size), Icons.Default.Star, g.accent.primary) { nav.navigate("providers") },
+            HubRow("accounts", stringResource(R.string.accounts_connections), (if (gh != null) "GitHub · " else "") + stringResource(R.string.accounts_sub), Icons.Default.Share, g.accent.secondary) { nav.navigate("accounts") },
+            HubRow("execution", stringResource(R.string.execution), when (engine) { com.pocketagent.app.exec.EngineKind.TERMUX -> "Termux"; com.pocketagent.app.exec.EngineKind.BUILTIN -> stringResource(R.string.engine_builtin); null -> stringResource(R.string.not_set_up) },
+                Icons.Default.PlayArrow, Color(0xFF3DDC97)) { nav.navigate("execution") },
+        ),
+        listOf(
+            HubRow("skills", stringResource(R.string.skills), stringResource(R.string.skills_sub), Icons.Default.Build, g.accent.tertiary) { nav.navigate("skills") },
+            HubRow("memory", stringResource(R.string.memory), stringResource(R.string.memory_sub), Icons.Default.Favorite, Color(0xFFFF8FB1)) { nav.navigate("memory") },
+            HubRow("rules", stringResource(R.string.rules), stringResource(R.string.rules_sub), Icons.AutoMirrored.Filled.List, Color(0xFFFFC15E)) { nav.navigate("rules") },
+            HubRow("secrets", stringResource(R.string.secrets), stringResource(R.string.secrets_sub), Icons.Default.Lock, Color(0xFF8B9DFF)) { nav.navigate("secrets") },
+            HubRow("agent", stringResource(R.string.agent_editor), stringResource(R.string.agent_editor_sub), Icons.Default.Settings, g.accent.primary) { nav.navigate("settings/advanced") },
+        ),
+        listOf(
+            HubRow("appearance", stringResource(R.string.appearance), stringResource(R.string.appearance_sub), Icons.Default.Face, g.accent.secondary) { nav.navigate("appearance") },
+            HubRow("language", stringResource(R.string.language), langLabel, Icons.Default.Info, Color(0xFF41B8FF)) { langDialog = true },
+            HubRow("security", stringResource(R.string.security), stringResource(if (s.appLock) R.string.app_lock_on else R.string.app_lock_off), Icons.Default.Lock, Color(0xFF3DDC97)) { nav.navigate("security") },
+        ),
+        listOf(
+            HubRow("crash", stringResource(R.string.crash_logs), (app.crashDir.listFiles()?.size ?: 0).toString(), Icons.Default.Warning, cs.error) { nav.navigate("crashes") },
+            HubRow("about", stringResource(R.string.about), "v" + BuildConfig.VERSION_NAME, Icons.Default.Info, cs.onSurfaceVariant) { about = true },
+        ),
+    )
+
+    Box(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 110.dp)) {
+            GlassHeader(stringResource(R.string.settings), onBack = { nav.popBackStack() })
+            // identity header
+            GlassCard(Modifier.padding(horizontal = 16.dp, vertical = 8.dp).fillMaxWidth(), padding = PaddingValues(18.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(58.dp).clip(RoundedCornerShape(20.dp)), contentAlignment = Alignment.Center) {
+                        androidx.compose.foundation.Image(painterResource(R.drawable.ic_launcher_background), null, Modifier.fillMaxSize())
+                        androidx.compose.foundation.Image(painterResource(R.drawable.ic_launcher_foreground), null, Modifier.fillMaxSize())
+                    }
+                    Spacer(Modifier.width(14.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(name, style = MaterialTheme.typography.titleLarge)
+                        Text(stringResource(R.string.app_name) + " " + BuildConfig.VERSION_NAME + " · " + stringResource(R.string.on_device_keys), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                    }
+                }
+            }
+            groups.forEach { grp ->
+                val rows = grp.filter { query.isBlank() || it.title.contains(query, true) || it.subtitle.contains(query, true) }
+                if (rows.isNotEmpty()) GlassCard(Modifier.padding(horizontal = 16.dp, vertical = 8.dp).fillMaxWidth()) {
+                    rows.forEachIndexed { i, r ->
+                        if (i > 0) GroupDivider()
+                        SettingRow(r.title, r.subtitle, icon = r.icon, tint = r.tint, onClick = r.onClick)
+                    }
+                }
+            }
+        }
+        SearchPill(query, { query = it }, stringResource(R.string.search_settings),
+            Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(horizontal = 24.dp, vertical = 14.dp).fillMaxWidth())
+    }
+
+    if (langDialog) AlertDialog(onDismissRequest = { langDialog = false }, title = { Text(stringResource(R.string.language)) }, text = {
+        Column {
+            listOf("system" to stringResource(R.string.lang_system), "fa" to "فارسی", "en" to "English").forEach { (k, l) ->
+                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable { app.settings.update { it.copy(language = k) }; MainActivity.applyLanguage(k); langDialog = false }.padding(8.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    RadioButton(s.language == k, null); Spacer(Modifier.width(8.dp)); Text(l)
+                }
+            }
+        }
+    }, confirmButton = { TextButton(onClick = { langDialog = false }) { Text(stringResource(R.string.close)) } })
+
+    if (about) AlertDialog(onDismissRequest = { about = false }, title = { Text(stringResource(R.string.app_name) + " " + BuildConfig.VERSION_NAME) }, text = {
+        Column(Modifier.verticalScroll(rememberScrollState())) {
+            Text(stringResource(R.string.about_text))
+            Spacer(Modifier.height(10.dp))
+            Text(stringResource(R.string.licenses_text), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+        }
+    }, confirmButton = { TextButton(onClick = { about = false }) { Text(stringResource(R.string.close)) } })
+}
+
+// ============================================================ Appearance
+
+@Composable
+fun AppearanceScreen(nav: NavController) {
+    val app = PocketAgentApp.instance
+    val s by app.settings.state.collectAsStateWithLifecycle()
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).navigationBarsPadding()) {
+        GlassHeader(stringResource(R.string.appearance), onBack = { nav.popBackStack() })
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            SectionLabel(stringResource(R.string.theme))
+            val themes = listOf("dark", "light", "system")
+            SegmentedPill(listOf(stringResource(R.string.theme_dark), stringResource(R.string.theme_light), stringResource(R.string.theme_system)),
+                themes.indexOf(s.theme).coerceAtLeast(0), { i -> app.settings.update { it.copy(theme = themes[i]) } }, Modifier.fillMaxWidth())
+            SectionLabel(stringResource(R.string.accent))
+            GlassCard(Modifier.fillMaxWidth(), padding = PaddingValues(16.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                    Accents.all.forEach { a ->
+                        val sel = s.accent == a.id
+                        Box(Modifier.size(if (sel) 48.dp else 42.dp).clip(CircleShape).background(Brush.linearGradient(listOf(a.primary, a.secondary)))
+                            .border(if (sel) 3.dp else 0.dp, MaterialTheme.colorScheme.onSurface, CircleShape)
+                            .clickable { app.settings.update { it.copy(accent = a.id) } }, contentAlignment = Alignment.Center) {
+                            if (sel) Icon(Icons.Default.Check, null, tint = Color.White)
+                        }
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                Text(stringResource(R.string.accent_name_prefix) + " " + accentName(s.accent), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            SectionLabel(stringResource(R.string.font_size) + " · " + (s.fontScale * 100).toInt() + "%")
+            GlassCard(Modifier.fillMaxWidth(), padding = PaddingValues(16.dp)) {
+                Slider(s.fontScale, { v -> app.settings.update { it.copy(fontScale = (v * 20).toInt() / 20f) } }, valueRange = 0.85f..1.3f, steps = 8)
+                Text(stringResource(R.string.font_preview), style = MaterialTheme.typography.bodyLarge)
+            }
+            // live preview card
+            GlassCard(Modifier.fillMaxWidth(), padding = PaddingValues(16.dp)) {
+                Text(stringResource(R.string.preview), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PillButton(stringResource(R.string.connect), {}, style = PillStyle.PRIMARY, small = true)
+                    PillButton(stringResource(R.string.manage), {}, small = true)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun accentName(id: String) = when (id) {
+    "ember" -> stringResource(R.string.accent_ember); "lagoon" -> stringResource(R.string.accent_lagoon); "orchid" -> stringResource(R.string.accent_orchid)
+    "jade" -> stringResource(R.string.accent_jade); else -> stringResource(R.string.accent_aurora)
+}
+
+// ============================================================ Security
+
+@Composable
+fun SecurityScreen(nav: NavController) {
+    val app = PocketAgentApp.instance
+    val context = LocalContext.current
+    val s by app.settings.state.collectAsStateWithLifecycle()
+    val can = remember { BiometricManager.from(context).canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_WEAK or BiometricManager.Authenticators.DEVICE_CREDENTIAL) }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+        GlassHeader(stringResource(R.string.security), onBack = { nav.popBackStack() })
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            GlassCard(Modifier.fillMaxWidth()) {
+                SwitchRow(stringResource(R.string.app_lock), stringResource(R.string.app_lock_desc), s.appLock && can == BiometricManager.BIOMETRIC_SUCCESS, icon = Icons.Default.Lock) { v ->
+                    if (can == BiometricManager.BIOMETRIC_SUCCESS) app.settings.update { it.copy(appLock = v) }
+                }
+            }
+            if (can != BiometricManager.BIOMETRIC_SUCCESS) Text(stringResource(R.string.app_lock_unavailable), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            GlassCard(Modifier.fillMaxWidth(), padding = PaddingValues(16.dp)) {
+                Text(stringResource(R.string.security_keys_note), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+}
+
+// ============================================================ Accounts & Connections
+
+private data class Conn(val key: String, val title: String, val subtitle: String, val connected: Boolean, val section: Int,
+                        val brand: Int? = null, val icon: androidx.compose.ui.graphics.vector.ImageVector? = null, val action: () -> Unit)
+
+@Composable
+fun AccountsScreen(nav: NavController) {
+    val app = PocketAgentApp.instance
+    val context = LocalContext.current
+    val providers by app.secure.providers.collectAsStateWithLifecycle()
+    val gh by app.secure.githubToken.collectAsStateWithLifecycle()
+    val mcp by app.secure.mcpServers.collectAsStateWithLifecycle()
+    var tab by remember { mutableIntStateOf(0) }
+    var query by remember { mutableStateOf("") }
+    var tick by remember { mutableIntStateOf(0) }
+    OnResume { tick++ }
+    val notifPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { tick++ }
+    val termux = remember(tick) { app.exec.termuxStatus() }
+    val storage = remember(tick) { app.projects.sharedAccessGranted() }
+    val notif = remember(tick) { Build.VERSION.SDK_INT < 33 || ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED }
+
+    val items = buildList {
+        ProviderType.entries.forEach { t ->
+            val p = providers.firstOrNull { it.type == t }
+            add(Conn("p_" + t.name, if (t == ProviderType.CUSTOM) stringResource(R.string.custom_provider) else t.label,
+                if (p != null) "${p.name} · ${p.model}" else providerBlurb(t), p != null, 0, brandIcon(t), if (brandIcon(t) == null) Icons.Default.Build else null) {
+                nav.navigate(Routes.provider(p?.id ?: ("new:" + t.name)))
+            })
+        }
+        add(Conn("github", "GitHub", if (gh != null) (app.secure.githubLogin ?: stringResource(R.string.connected)) else stringResource(R.string.github_sub), gh != null, 1, R.drawable.ic_brand_github) { nav.navigate("github") })
+        add(Conn("mcp", stringResource(R.string.mcp_servers), stringResource(R.string.n_servers, mcp.size), mcp.any { it.enabled }, 1, icon = Icons.Default.Share) { nav.navigate("mcp") })
+        add(Conn("termux", "Termux", when { termux.kind == TermuxCheck.Kind.MISSING -> stringResource(R.string.termux_sub); termux.ready -> stringResource(R.string.connected) + " · " + (termux.versionName ?: ""); else -> stringResource(R.string.needs_setup) },
+            termux.ready, 2, R.drawable.ic_brand_termux) { nav.navigate("execution") })
+        add(Conn("storage", stringResource(R.string.storage_access), stringResource(R.string.storage_access_sub), storage, 2, icon = Icons.Default.Home) {
+            if (Build.VERSION.SDK_INT >= 30) try { context.startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:" + context.packageName))) }
+                catch (_: Exception) { context.startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)) }
+            else nav.navigate("execution")
+        })
+        add(Conn("notif", stringResource(R.string.notifications), stringResource(R.string.notifications_sub), notif, 2, icon = Icons.Default.Notifications) {
+            if (Build.VERSION.SDK_INT >= 33 && !notif) notifPerm.launch(Manifest.permission.POST_NOTIFICATIONS)
+            else context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
+        })
+    }
+    val filtered = items.filter { (if (tab == 0) it.connected else !it.connected) && (query.isBlank() || it.title.contains(query, true) || it.subtitle.contains(query, true)) }
+    val sections = listOf(stringResource(R.string.sec_ai_providers), stringResource(R.string.sec_developer), stringResource(R.string.sec_on_device))
+
+    Box(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 110.dp)) {
+            GlassHeader(stringResource(R.string.accounts_connections), onBack = { nav.popBackStack() })
+            SegmentedPill(listOf(stringResource(R.string.connected), stringResource(R.string.available)), tab, { tab = it }, Modifier.padding(horizontal = 16.dp, vertical = 8.dp).fillMaxWidth())
+            if (filtered.isEmpty()) EmptyState(if (tab == 0) "🔌" else "✨", stringResource(if (tab == 0) R.string.none_connected else R.string.all_connected), stringResource(if (tab == 0) R.string.none_connected_body else R.string.all_connected_body))
+            sections.forEachIndexed { si, title ->
+                val rows = filtered.filter { it.section == si }
+                if (rows.isNotEmpty()) {
+                    SectionLabel(title, Modifier.padding(horizontal = 16.dp).padding(top = 10.dp))
+                    GlassCard(Modifier.padding(horizontal = 16.dp).fillMaxWidth()) {
+                        rows.forEachIndexed { i, c ->
+                            if (i > 0) GroupDivider()
+                            SettingRow(c.title, c.subtitle, painter = c.brand?.let { painterResource(it) }, icon = c.icon, brand = c.brand != null, onClick = c.action) {
+                                PillButton(stringResource(if (c.connected) R.string.manage else R.string.connect), c.action, small = true, style = if (c.connected) PillStyle.TONAL else PillStyle.PRIMARY)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        SearchPill(query, { query = it }, stringResource(R.string.search_accounts),
+            Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(horizontal = 24.dp, vertical = 14.dp).fillMaxWidth())
+    }
+}
+
+@Composable
+private fun providerBlurb(t: ProviderType) = when (t) {
+    ProviderType.OPENAI -> "GPT-4o, o-series"
+    ProviderType.ANTHROPIC -> "Claude"
+    ProviderType.GEMINI -> "Gemini 2.5"
+    ProviderType.OPENROUTER -> stringResource(R.string.openrouter_blurb)
+    ProviderType.DEEPSEEK -> "DeepSeek-V3 / R1"
+    ProviderType.GROQ -> stringResource(R.string.groq_blurb)
+    ProviderType.CUSTOM -> stringResource(R.string.custom_blurb)
+}
+
+/** Full-screen cover shown while the app lock is engaged. */
+@Composable
+fun LockScreen(onUnlock: () -> Unit) {
+    AppBackground {
+        Column(Modifier.fillMaxSize().clickable(enabled = true, onClick = {}), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+            Box(Modifier.size(104.dp).clip(RoundedCornerShape(32.dp)), contentAlignment = Alignment.Center) {
+                androidx.compose.foundation.Image(painterResource(R.drawable.ic_launcher_background), null, Modifier.fillMaxSize())
+                androidx.compose.foundation.Image(painterResource(R.drawable.ic_launcher_foreground), null, Modifier.fillMaxSize())
+            }
+            Spacer(Modifier.height(20.dp))
+            Text(stringResource(R.string.app_locked), style = MaterialTheme.typography.headlineSmall)
+            Spacer(Modifier.height(20.dp))
+            PillButton(stringResource(R.string.unlock), onUnlock, style = PillStyle.PRIMARY, icon = Icons.Default.Lock)
+        }
+    }
+}

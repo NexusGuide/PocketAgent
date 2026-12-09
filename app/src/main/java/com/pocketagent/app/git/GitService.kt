@@ -1,0 +1,242 @@
+package com.pocketagent.app.git
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.eclipse.jgit.api.Git
+import org.eclipse.jgit.api.ListBranchCommand
+import org.eclipse.jgit.lib.PersonIdent
+import org.eclipse.jgit.lib.ProgressMonitor
+import org.eclipse.jgit.transport.RefSpec
+import org.eclipse.jgit.transport.UsernamePasswordCredentialsProvider
+import java.io.ByteArrayOutputStream
+import java.io.File
+
+data class GitStatusInfo(
+    val branch: String,
+    val added: Set<String>, val changed: Set<String>, val modified: Set<String>,
+    val removed: Set<String>, val missing: Set<String>, val untracked: Set<String>, val conflicting: Set<String>,
+) {
+    val isClean get() = listOf(added, changed, modified, removed, missing, untracked, conflicting).all { it.isEmpty() }
+    fun render(): String = buildString {
+        appendLine("On branch $branch")
+        if (isClean) { append("nothing to commit, working tree clean"); return@buildString }
+        fun sec(t: String, s: Set<String>) { if (s.isNotEmpty()) { appendLine("$t:"); s.sorted().forEach { appendLine("  $it") } } }
+        sec("staged new", added); sec("staged modified", changed); sec("staged deleted", removed)
+        sec("modified", modified); sec("deleted", missing); sec("untracked", untracked); sec("conflicting", conflicting)
+    }.trim()
+}
+
+data class ChangedFile(val path: String, val staged: String?, val unstaged: String?) // A/M/D/U(untracked)/C(conflict)
+data class CommitInfo(val id: String, val short: String, val message: String, val author: String, val time: Long)
+
+/** Thin wrapper over JGit 5.13 (works on Android minSdk 26). */
+object GitService {
+    fun isRepo(dir: File) = File(dir, ".git").exists()
+
+    private fun creds(token: String?) = token?.let { UsernamePasswordCredentialsProvider("x-access-token", it) }
+
+    suspend fun init(dir: File) = withContext(Dispatchers.IO) { Git.init().setDirectory(dir).setInitialBranch("main").call().close() }
+
+    suspend fun clone(url: String, dir: File, token: String?, onProgress: (String) -> Unit = {}) = withContext(Dispatchers.IO) {
+        val monitor = object : ProgressMonitor {
+            var task = ""; var total = 0; var done = 0
+            override fun start(totalTasks: Int) {}
+            override fun beginTask(title: String, totalWork: Int) { task = title; total = totalWork; done = 0; onProgress(title) }
+            override fun update(completed: Int) {
+                done += completed
+                if (total > 0 && done % 50 == 0) onProgress("$task ${done * 100 / total}%")
+            }
+            override fun endTask() {}
+            override fun isCancelled() = false
+        }
+        Git.cloneRepository().setURI(url).setDirectory(dir).setCredentialsProvider(creds(token))
+            .setProgressMonitor(monitor).call().close()
+    }
+
+    suspend fun status(dir: File): GitStatusInfo = withContext(Dispatchers.IO) {
+        Git.open(dir).use { g ->
+            val s = g.status().call()
+            GitStatusInfo(g.repository.branch ?: "?", s.added, s.changed, s.modified, s.removed, s.missing, s.untracked, s.conflicting)
+        }
+    }
+
+    suspend fun diff(dir: File, staged: Boolean = false, path: String? = null): String = withContext(Dispatchers.IO) {
+        Git.open(dir).use { g ->
+            val out = ByteArrayOutputStream()
+            val cmd = g.diff().setOutputStream(out).setCached(staged)
+            if (!path.isNullOrBlank()) cmd.setPathFilter(org.eclipse.jgit.treewalk.filter.PathFilter.create(path))
+            cmd.call()
+            out.toString(Charsets.UTF_8.name())
+        }
+    }
+
+    suspend fun commit(dir: File, message: String, name: String, email: String, addAll: Boolean = true): String = withContext(Dispatchers.IO) {
+        Git.open(dir).use { g ->
+            if (addAll) {
+                g.add().addFilepattern(".").call()
+                g.add().addFilepattern(".").setUpdate(true).call()
+            }
+            val who = PersonIdent(name.ifBlank { "Pocket Agent" }, email.ifBlank { "pocket-agent@users.noreply.github.com" })
+            val c = g.commit().setMessage(message).setAuthor(who).setCommitter(who).call()
+            c.id.abbreviate(7).name() + " " + c.shortMessage
+        }
+    }
+
+    suspend fun currentBranch(dir: File): String = withContext(Dispatchers.IO) { Git.open(dir).use { it.repository.branch ?: "main" } }
+
+    suspend fun branches(dir: File): List<String> = withContext(Dispatchers.IO) {
+        Git.open(dir).use { g -> g.branchList().setListMode(ListBranchCommand.ListMode.ALL).call().map { it.name.removePrefix("refs/heads/").removePrefix("refs/remotes/") } }
+    }
+
+    suspend fun createBranch(dir: File, name: String, checkout: Boolean = true): String = withContext(Dispatchers.IO) {
+        Git.open(dir).use { g ->
+            val exists = g.branchList().call().any { it.name == "refs/heads/$name" }
+            if (checkout) g.checkout().setName(name).setCreateBranch(!exists).call()
+            else if (!exists) g.branchCreate().setName(name).call()
+            "branch '$name' ${if (exists) "exists" else "created"}${if (checkout) ", checked out" else ""}"
+        }
+    }
+
+    suspend fun checkout(dir: File, name: String) = withContext(Dispatchers.IO) { Git.open(dir).use { it.checkout().setName(name).call() }; Unit }
+
+    suspend fun push(dir: File, token: String?, branch: String? = null): String = withContext(Dispatchers.IO) {
+        Git.open(dir).use { g ->
+            val b = branch ?: g.repository.branch
+            val res = g.push().setRemote("origin").setCredentialsProvider(creds(token))
+                .setRefSpecs(RefSpec("refs/heads/$b:refs/heads/$b")).call()
+            res.joinToString("\n") { r -> r.remoteUpdates.joinToString("\n") { "${it.remoteName}: ${it.status}${it.message?.let { m -> " ($m)" } ?: ""}" } }
+        }
+    }
+
+    suspend fun pull(dir: File, token: String?): String = withContext(Dispatchers.IO) {
+        Git.open(dir).use { g -> val r = g.pull().setCredentialsProvider(creds(token)).call(); if (r.isSuccessful) "OK" else r.toString() }
+    }
+
+    suspend fun log(dir: File, max: Int = 20): List<String> = withContext(Dispatchers.IO) {
+        Git.open(dir).use { g ->
+            try { g.log().setMaxCount(max).call().map { it.id.abbreviate(7).name() + "  " + it.shortMessage } } catch (e: Exception) { emptyList() }
+        }
+    }
+
+    suspend fun originUrl(dir: File): String? = withContext(Dispatchers.IO) {
+        if (!isRepo(dir)) null else Git.open(dir).use { it.repository.config.getString("remote", "origin", "url") }
+    }
+
+    /** Parses owner/repo from a GitHub remote URL. */
+    fun parseGithub(url: String?): Pair<String, String>? {
+        if (url == null) return null
+        val m = Regex("github\\.com[:/]([^/]+)/([^/]+?)(\\.git)?/?$").find(url.trim()) ?: return null
+        return m.groupValues[1] to m.groupValues[2]
+    }
+
+    // ---------------- source control panel
+
+    suspend fun changedFiles(dir: File): List<ChangedFile> = withContext(Dispatchers.IO) {
+        Git.open(dir).use { g ->
+            val s = g.status().call()
+            val map = sortedMapOf<String, Pair<String?, String?>>()
+            fun st(p: String, v: String) { map[p] = v to map[p]?.second }
+            fun un(p: String, v: String) { map[p] = map[p]?.first to v }
+            s.added.forEach { st(it, "A") }; s.changed.forEach { st(it, "M") }; s.removed.forEach { st(it, "D") }
+            s.modified.forEach { un(it, "M") }; s.missing.forEach { un(it, "D") }; s.untracked.forEach { un(it, "U") }
+            s.conflicting.forEach { un(it, "C") }
+            map.map { (p, v) -> ChangedFile(p, v.first, v.second) }
+        }
+    }
+
+    suspend fun stage(dir: File, path: String) = withContext(Dispatchers.IO) {
+        Git.open(dir).use { g ->
+            if (File(dir, path).exists()) g.add().addFilepattern(path).call()
+            else g.rm().addFilepattern(path).setCached(true).call()
+        }; Unit
+    }
+
+    suspend fun stageAll(dir: File) = withContext(Dispatchers.IO) {
+        Git.open(dir).use { g -> g.add().addFilepattern(".").call(); g.add().addFilepattern(".").setUpdate(true).call() }; Unit
+    }
+
+    suspend fun unstage(dir: File, path: String?) = withContext(Dispatchers.IO) {
+        Git.open(dir).use { g ->
+            val hasHead = g.repository.resolve("HEAD") != null
+            if (hasHead) g.reset().apply { if (path != null) addPath(path) }.call()
+            else g.rm().setCached(true).addFilepattern(path ?: ".").call()
+        }; Unit
+    }
+
+    /** Discards unstaged changes of a file (restores the index version; deletes untracked files). */
+    suspend fun discard(dir: File, path: String, untracked: Boolean) = withContext(Dispatchers.IO) {
+        if (untracked) File(dir, path).delete()
+        else Git.open(dir).use { g -> g.checkout().addPath(path).call() }
+        Unit
+    }
+
+    /** Content of [path] at HEAD (null if absent). */
+    suspend fun headContent(dir: File, path: String): String? = withContext(Dispatchers.IO) {
+        Git.open(dir).use { g ->
+            val repo = g.repository
+            val head = repo.resolve("HEAD^{tree}") ?: return@use null
+            org.eclipse.jgit.treewalk.TreeWalk.forPath(repo, path, head)?.use { tw -> String(repo.open(tw.getObjectId(0)).bytes) }
+        }
+    }
+
+    /** Content of [path] in the index (staged version), null if not in index. */
+    suspend fun indexContent(dir: File, path: String): String? = withContext(Dispatchers.IO) {
+        Git.open(dir).use { g ->
+            val e = g.repository.readDirCache().getEntry(path) ?: return@use null
+            String(g.repository.open(e.objectId).bytes)
+        }
+    }
+
+    suspend fun commits(dir: File, max: Int = 100): List<CommitInfo> = withContext(Dispatchers.IO) {
+        Git.open(dir).use { g ->
+            try { g.log().setMaxCount(max).call().map { CommitInfo(it.name, it.id.abbreviate(7).name(), it.fullMessage.trim(), it.authorIdent.name, it.commitTime * 1000L) } }
+            catch (e: Exception) { emptyList() }
+        }
+    }
+
+    /** Unified diff of a commit against its first parent. */
+    suspend fun showCommit(dir: File, id: String): String = withContext(Dispatchers.IO) {
+        Git.open(dir).use { g ->
+            val repo = g.repository
+            org.eclipse.jgit.revwalk.RevWalk(repo).use { rw ->
+                val c = rw.parseCommit(repo.resolve(id))
+                val out = ByteArrayOutputStream()
+                org.eclipse.jgit.diff.DiffFormatter(out).use { df ->
+                    df.setRepository(repo)
+                    val parent = if (c.parentCount > 0) rw.parseCommit(c.getParent(0).id).tree else null
+                    df.format(parent, c.tree)
+                }
+                "commit ${c.name}\nAuthor: ${c.authorIdent.name} <${c.authorIdent.emailAddress}>\n\n    ${c.fullMessage.trim()}\n\n" + out.toString(Charsets.UTF_8.name())
+            }
+        }
+    }
+
+    data class Branches(val current: String, val local: List<String>, val remote: List<String>)
+
+    suspend fun branchInfo(dir: File): Branches = withContext(Dispatchers.IO) {
+        Git.open(dir).use { g ->
+            val all = g.branchList().setListMode(ListBranchCommand.ListMode.ALL).call().map { it.name }
+            Branches(g.repository.branch ?: "main",
+                all.filter { it.startsWith("refs/heads/") }.map { it.removePrefix("refs/heads/") },
+                all.filter { it.startsWith("refs/remotes/") && !it.endsWith("/HEAD") }.map { it.removePrefix("refs/remotes/") })
+        }
+    }
+
+    /** Checks out a local branch, or creates a tracking branch for a remote one ("origin/x"). */
+    suspend fun switchBranch(dir: File, name: String) = withContext(Dispatchers.IO) {
+        Git.open(dir).use { g ->
+            val locals = g.branchList().call().map { it.name.removePrefix("refs/heads/") }
+            if (name in locals) g.checkout().setName(name).call()
+            else if (name.contains('/')) {
+                val local = name.substringAfter('/')
+                if (local in locals) g.checkout().setName(local).call()
+                else g.checkout().setName(local).setCreateBranch(true).setStartPoint("refs/remotes/$name")
+                    .setUpstreamMode(org.eclipse.jgit.api.CreateBranchCommand.SetupUpstreamMode.TRACK).call()
+            } else g.checkout().setName(name).call()
+        }; Unit
+    }
+
+    suspend fun fetch(dir: File, token: String?): String = withContext(Dispatchers.IO) {
+        Git.open(dir).use { g -> g.fetch().setRemote("origin").setCredentialsProvider(creds(token)).call().messages.ifBlank { "fetched" } }
+    }
+}

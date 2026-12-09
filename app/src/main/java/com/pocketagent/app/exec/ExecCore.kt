@@ -1,0 +1,380 @@
+package com.pocketagent.app.exec
+
+import java.io.File
+import java.io.InputStream
+import java.io.RandomAccessFile
+import java.nio.charset.StandardCharsets
+import java.nio.file.Files
+import java.nio.file.Paths
+import java.util.zip.GZIPInputStream
+
+// Pure-JVM building blocks of the execution engines (unit-tested in CoreTest / ExecTest).
+
+/** POSIX shell quoting. */
+object ShellQuote {
+    /** Wraps [s] in single quotes, escaping embedded single quotes as '\''. Safe for any byte sequence. */
+    fun single(s: String): String = "'" + s.replace("'", "'\\''") + "'"
+    fun join(args: List<String>): String = args.joinToString(" ") { if (it.isNotEmpty() && it.all { c -> c.isLetterOrDigit() || c in "-_./=:@%+," }) it else single(it) }
+}
+
+/**
+ * Builds the bash script that Termux runs for a streamed command:
+ *  - job control on (`set -m`) so the user command gets its own process group (Cancel kills the whole tree),
+ *  - the user command runs as `bash -c <cmd>` with stdout+stderr appended to `log`,
+ *  - its process-group id goes to `pid`, its exit status to `exit` (written atomically via mv).
+ */
+object CommandWrapper {
+    fun wrap(cmd: String, runDir: String, cwd: String, env: Map<String, String> = emptyMap(), shell: String = "bash"): String {
+        val d = runDir.trimEnd('/')
+        val log = ShellQuote.single("$d/log"); val pid = ShellQuote.single("$d/pid")
+        val exitTmp = ShellQuote.single("$d/exit.tmp"); val exit = ShellQuote.single("$d/exit")
+        val exports = env.entries.joinToString("") { (k, v) -> require(k.matches(Regex("[A-Za-z_][A-Za-z0-9_]*"))) { "bad env name $k" }; "export $k=${ShellQuote.single(v)}\n" }
+        return buildString {
+            append("set -m\n")
+            append(exports)
+            append("cd ").append(ShellQuote.single(cwd)).append(" 2>>").append(log).append(" || { echo 1 > ").append(exitTmp).append("; mv -f ").append(exitTmp).append(' ').append(exit).append("; exit 1; }\n")
+            append(shell).append(" -c ").append(ShellQuote.single(cmd)).append(" >> ").append(log).append(" 2>&1 < /dev/null &\n")
+            append("echo \$! > ").append(pid).append('\n')
+            append("wait \$!\n")
+            append("echo \$? > ").append(exitTmp).append(" && mv -f ").append(exitTmp).append(' ').append(exit).append('\n')
+        }
+    }
+
+    /** Kills the process group recorded in the pid file (TERM, then KILL after a grace period). */
+    fun killScript(runDir: String): String {
+        val pid = ShellQuote.single(runDir.trimEnd('/') + "/pid")
+        return "p=\$(cat $pid 2>/dev/null); [ -n \"\$p\" ] || exit 0; kill -TERM -- -\$p 2>/dev/null || kill -TERM \$p 2>/dev/null; sleep 2; kill -KILL -- -\$p 2>/dev/null; kill -KILL \$p 2>/dev/null; exit 0"
+    }
+
+    /** Parses the content of an exit file ("0\n") → exit code, or null while it is incomplete. */
+    fun parseExit(s: String?): Int? = s?.trim()?.toIntOrNull()
+}
+
+/**
+ * Incremental reader of a growing log file. Each [poll] returns text appended since the last call.
+ * Keeps an incomplete trailing UTF-8 sequence for the next poll; restarts from 0 if the file was truncated.
+ */
+class LogTailer(private val file: File, private val maxChunk: Int = 256 * 1024) {
+    var offset: Long = 0; private set
+    private var carry = ByteArray(0)
+
+    fun poll(): String {
+        if (!file.exists()) return ""
+        val len = file.length()
+        if (len < offset) { offset = 0; carry = ByteArray(0) }
+        if (len == offset) return ""
+        val n = minOf(len - offset, maxChunk.toLong()).toInt()
+        val buf = ByteArray(n)
+        RandomAccessFile(file, "r").use { it.seek(offset); it.readFully(buf) }
+        offset += n
+        val all = if (carry.isEmpty()) buf else carry + buf
+        val cut = completeUtf8Prefix(all)
+        carry = all.copyOfRange(cut, all.size)
+        return String(all, 0, cut, StandardCharsets.UTF_8)
+    }
+
+    /** Reads everything left (including a dangling partial sequence). */
+    fun drain(): String {
+        val sb = StringBuilder()
+        while (true) { val s = poll(); if (s.isEmpty()) break; sb.append(s) }
+        if (carry.isNotEmpty()) { sb.append(String(carry, StandardCharsets.UTF_8)); carry = ByteArray(0) }
+        return sb.toString()
+    }
+
+    companion object {
+        /** Length of the longest prefix of [b] that does not end inside a multi-byte UTF-8 sequence. */
+        fun completeUtf8Prefix(b: ByteArray): Int {
+            var i = b.size - 1
+            var back = 0
+            while (i >= 0 && back < 4) {
+                val c = b[i].toInt() and 0xFF
+                if (c and 0xC0 != 0x80) {
+                    val need = when { c < 0x80 -> 1; c shr 5 == 0x6 -> 2; c shr 4 == 0xE -> 3; c shr 3 == 0x1E -> 4; else -> 1 }
+                    return if (b.size - i >= need) b.size else i
+                }
+                i--; back++
+            }
+            return b.size
+        }
+    }
+}
+
+/** Bounded text buffer for live output (keeps the tail). */
+class OutputBuffer(private val max: Int = 200_000) {
+    private val sb = StringBuilder()
+    @Synchronized fun append(s: String) { sb.append(s); if (sb.length > max) sb.delete(0, sb.length - max) }
+    @Synchronized override fun toString() = sb.toString()
+    @Synchronized fun clear() = sb.setLength(0)
+}
+
+/**
+ * Maps Android paths to what an engine sees.
+ * Termux sees shared storage at /storage/emulated/0 (also ~/storage/shared after termux-setup-storage).
+ * The built-in engine (proot) sees host dirs through binds (host → guest).
+ */
+object PathMapper {
+    const val TERMUX_HOME = "/data/data/com.termux/files/home"
+    private val sdcardAliases = listOf("/sdcard", "/storage/self/primary", "/mnt/sdcard", "/storage/emulated/0")
+
+    fun normalize(path: String): String {
+        val parts = ArrayList<String>()
+        for (p in path.replace('\\', '/').split('/')) when (p) { "", "." -> {}; ".." -> if (parts.isNotEmpty()) parts.removeAt(parts.size - 1); else -> parts += p }
+        return "/" + parts.joinToString("/")
+    }
+
+    /** Canonical shared-storage path (/storage/emulated/0/…) for any alias, or null if not on shared storage. */
+    fun canonicalShared(path: String): String? {
+        val n = normalize(path)
+        for (a in sdcardAliases) if (n == a || n.startsWith("$a/")) return "/storage/emulated/0" + n.removePrefix(a)
+        return null
+    }
+
+    /** Path Termux uses for [androidPath] (works with storage permission); null if Termux can't reach it. */
+    fun toTermux(androidPath: String): String? = canonicalShared(androidPath)?.takeUnless { it.startsWith("/storage/emulated/0/Android/data/") }
+
+    /** Friendly Termux path (~/storage/shared/…). */
+    fun toTermuxDisplay(androidPath: String): String? = toTermux(androidPath)?.let { "~/storage/shared" + it.removePrefix("/storage/emulated/0") }
+
+    /** Maps a Termux path back to Android (handles ~/storage/shared and $HOME/storage/shared). */
+    fun fromTermux(termuxPath: String): String? {
+        val p = termuxPath.replaceFirst(Regex("^~"), TERMUX_HOME)
+        val n = normalize(p)
+        val shared = "$TERMUX_HOME/storage/shared"
+        if (n == shared || n.startsWith("$shared/")) return "/storage/emulated/0" + n.removePrefix(shared)
+        return canonicalShared(n)
+    }
+
+    /** Guest path for a host path given proot binds (host → guest). Longest matching host prefix wins. */
+    fun toGuest(hostPath: String, binds: List<Pair<String, String>>): String? {
+        val n = normalize(hostPath)
+        val b = binds.map { normalize(it.first) to normalize(it.second) }.filter { n == it.first || n.startsWith(it.first.trimEnd('/') + "/") }
+            .maxByOrNull { it.first.length } ?: return null
+        val rest = n.removePrefix(b.first).trimStart('/')
+        return if (rest.isEmpty()) b.second else b.second.trimEnd('/') + "/" + rest
+    }
+
+    fun toHost(guestPath: String, binds: List<Pair<String, String>>): String? = toGuest(guestPath, binds.map { it.second to it.first })
+}
+
+/** latest-releases.yaml of Alpine (one list of flat maps). */
+object AlpineReleases {
+    data class Release(val flavor: String, val version: String, val file: String, val arch: String, val sha256: String?, val size: Long?)
+
+    fun parse(yaml: String): List<Map<String, String>> {
+        val out = ArrayList<Map<String, String>>()
+        var cur: MutableMap<String, String>? = null
+        var blockKey: String? = null
+        for (raw in yaml.lines()) {
+            if (raw.trim() == "---" || raw.isBlank()) continue
+            if (raw.startsWith("-")) {
+                cur?.let { out += it }; cur = LinkedHashMap(); blockKey = null
+                val rest = raw.removePrefix("-").trim()
+                if (rest.isNotEmpty()) kv(rest)?.let { cur!![it.first] = it.second }
+                continue
+            }
+            val c = cur ?: continue
+            val indent = raw.length - raw.trimStart().length
+            if (blockKey != null && indent > 2) { c[blockKey!!] = (c[blockKey!!].orEmpty() + (if (c[blockKey!!].isNullOrEmpty()) "" else "\n") + raw.trim()); continue }
+            blockKey = null
+            val p = kv(raw.trim()) ?: continue
+            if (p.second == "|" || p.second == ">") { blockKey = p.first; c[p.first] = "" } else c[p.first] = p.second
+        }
+        cur?.let { out += it }
+        return out
+    }
+
+    private fun kv(s: String): Pair<String, String>? {
+        val i = s.indexOf(':'); if (i <= 0) return null
+        return s.substring(0, i).trim() to s.substring(i + 1).trim().removeSurrounding("\"").removeSurrounding("'")
+    }
+
+    fun minirootfs(yaml: String): Release? = parse(yaml).firstOrNull { it["flavor"] == "alpine-minirootfs" && it["file"]?.endsWith(".tar.gz") == true }?.let {
+        Release(it["flavor"]!!, it["version"] ?: "", it["file"]!!, it["arch"] ?: "", it["sha256"], it["size"]?.toLongOrNull())
+    }
+
+    /** Android ABI → Alpine arch. */
+    fun archFor(abi: String): String? = when (abi) { "arm64-v8a" -> "aarch64"; "armeabi-v7a" -> "armv7"; "x86_64" -> "x86_64"; "x86" -> "x86"; else -> null }
+
+    fun baseUrl(arch: String) = "https://dl-cdn.alpinelinux.org/alpine/latest-stable/releases/$arch/"
+}
+
+/** Minimal tar(.gz) extractor: regular files, dirs, symlinks, hardlinks, GNU long names, PAX path/linkpath. */
+object TarExtractor {
+    class Stats { var files = 0; var dirs = 0; var symlinks = 0; var hardlinks = 0; var bytes = 0L }
+
+    fun extractTarGz(input: InputStream, dest: File, onProgress: (Stats) -> Unit = {}): Stats = GZIPInputStream(input.buffered(), 65536).use { extract(it, dest, onProgress) }
+
+    fun extract(input: InputStream, dest: File, onProgress: (Stats) -> Unit = {}): Stats {
+        val st = Stats()
+        dest.mkdirs()
+        val root = dest.canonicalFile
+        val hdr = ByteArray(512)
+        var longName: String? = null; var longLink: String? = null
+        var paxPath: String? = null; var paxLink: String? = null
+        val links = ArrayList<Triple<File, String, Int>>() // deferred hardlinks
+        while (true) {
+            if (!readFully(input, hdr)) break
+            if (hdr.all { it.toInt() == 0 }) break
+            val nameField = str(hdr, 0, 100); val prefix = str(hdr, 345, 155)
+            val mode = oct(hdr, 100, 8).toInt()
+            val size = parseSize(hdr, 124, 12)
+            val type = hdr[156].toInt().toChar()
+            val linkField = str(hdr, 157, 100)
+            val name = paxPath ?: longName ?: (if (prefix.isNotEmpty() && String(hdr, 257, 5, Charsets.US_ASCII) == "ustar") "$prefix/$nameField" else nameField)
+            val link = paxLink ?: longLink ?: linkField
+            when (type) {
+                'L', 'K' -> { val s = String(readData(input, size), Charsets.UTF_8).trimEnd('\u0000'); if (type == 'L') longName = s else longLink = s; continue }
+                'x' -> { val m = parsePax(readData(input, size)); paxPath = m["path"]; paxLink = m["linkpath"]; continue }
+                'g' -> { skip(input, size); continue }
+            }
+            longName = null; longLink = null; paxPath = null; paxLink = null
+            val rel = relPath(name)
+            if (rel.isEmpty()) { skip(input, size); continue }
+            val out = File(root, rel)
+            val canon = out.toPath().normalize().toFile()
+            require(canon.path == root.path || canon.path.startsWith(root.path + File.separator)) { "tar entry escapes destination: $name" }
+            when (type) {
+                '5' -> { out.mkdirs(); applyMode(out, mode); st.dirs++; skip(input, size) }
+                '2' -> {
+                    out.parentFile?.mkdirs(); deleteIfExists(out)
+                    Files.createSymbolicLink(out.toPath(), Paths.get(link)); st.symlinks++; skip(input, size)
+                }
+                '1' -> { links += Triple(out, relPath(link), mode); skip(input, size) }
+                '0', '\u0000', '7' -> {
+                    out.parentFile?.mkdirs(); deleteIfExists(out)
+                    out.outputStream().buffered(65536).use { os -> copyN(input, os, size) }
+                    skipPadding(input, size)
+                    applyMode(out, mode); st.files++; st.bytes += size
+                    if (st.files % 50 == 0) onProgress(st)
+                }
+                else -> skip(input, size) // devices, fifos: ignored
+            }
+        }
+        for ((f, target, mode) in links) {
+            val src = File(root, target)
+            f.parentFile?.mkdirs(); deleteIfExists(f)
+            try { Files.createLink(f.toPath(), src.toPath()) } catch (e: Exception) { if (src.exists()) src.copyTo(f, true) }
+            applyMode(f, mode); st.hardlinks++
+        }
+        onProgress(st)
+        return st
+    }
+
+    fun relPath(name: String): String { var r = name; while (r.startsWith("./")) r = r.substring(2); r = r.trimStart('/').trimEnd('/'); return if (r == ".") "" else r }
+
+    private fun deleteIfExists(f: File) { try { Files.deleteIfExists(f.toPath()) } catch (_: Exception) { f.deleteRecursively() } }
+
+    private fun applyMode(f: File, mode: Int) {
+        if (Files.isSymbolicLink(f.toPath())) return
+        val exec = mode and 0b001001001 != 0
+        f.setReadable(true, mode and 0b000100100 == 0)
+        f.setWritable(true, true)
+        if (exec || f.isDirectory) f.setExecutable(true, mode and 0b000001001 == 0)
+    }
+
+    private fun parsePax(b: ByteArray): Map<String, String> {
+        val m = HashMap<String, String>(); var i = 0
+        while (i < b.size) {
+            var sp = i; while (sp < b.size && b[sp] != ' '.code.toByte()) sp++
+            val len = String(b, i, sp - i, Charsets.US_ASCII).trim().toIntOrNull() ?: break
+            val rec = String(b, sp + 1, len - (sp - i) - 1, Charsets.UTF_8).trimEnd('\n')
+            val eq = rec.indexOf('='); if (eq > 0) m[rec.substring(0, eq)] = rec.substring(eq + 1)
+            i += len
+        }
+        return m
+    }
+
+    private fun str(b: ByteArray, off: Int, len: Int): String { var e = off; while (e < off + len && b[e].toInt() != 0) e++; return String(b, off, e - off, Charsets.UTF_8) }
+    private fun oct(b: ByteArray, off: Int, len: Int): Long { val s = str(b, off, len).trim().trim('\u0000'); return if (s.isEmpty()) 0 else s.toLong(8) }
+    private fun parseSize(b: ByteArray, off: Int, len: Int): Long {
+        if (b[off].toInt() and 0x80 != 0) { var v = 0L; for (i in off + 1 until off + len) v = (v shl 8) or (b[i].toLong() and 0xFF); return v }
+        return oct(b, off, len)
+    }
+    private fun readFully(i: InputStream, b: ByteArray): Boolean { var n = 0; while (n < b.size) { val r = i.read(b, n, b.size - n); if (r < 0) return false; n += r }; return true }
+    private fun readData(i: InputStream, size: Long): ByteArray { val b = ByteArray(size.toInt()); if (!readFully(i, b) && size > 0) error("truncated tar"); skipPadding(i, size); return b }
+    private fun copyN(i: InputStream, o: java.io.OutputStream, size: Long) {
+        val buf = ByteArray(65536); var left = size
+        while (left > 0) { val r = i.read(buf, 0, minOf(buf.size.toLong(), left).toInt()); if (r < 0) error("truncated tar"); o.write(buf, 0, r); left -= r }
+    }
+    private fun skip(i: InputStream, size: Long) { copyN(i, NullOut, size); skipPadding(i, size) }
+    private fun skipPadding(i: InputStream, size: Long) { val pad = ((512 - size % 512) % 512).toInt(); if (pad > 0) copyN(i, NullOut, pad.toLong()) }
+}
+
+private object NullOut : java.io.OutputStream() { override fun write(b: Int) {}; override fun write(b: ByteArray, off: Int, len: Int) {} }
+
+/** Termux install classification (F-Droid/GitHub = supported; Google Play legacy / old = outdated). */
+object TermuxCheck {
+    enum class Kind { MISSING, OK, OUTDATED, PLAY_STORE }
+    /** v0.118.0 is the first release with the current RUN_COMMAND API + result PendingIntent fixes. */
+    const val MIN_VERSION_CODE = 118
+    const val FDROID_URL = "https://f-droid.org/packages/com.termux/"
+    const val GITHUB_URL = "https://github.com/termux/termux-app/releases"
+
+    fun classify(installed: Boolean, versionCode: Long, versionName: String?, installer: String?): Kind = when {
+        !installed -> Kind.MISSING
+        installer == "com.android.vending" || versionName?.contains("googleplay", true) == true -> Kind.PLAY_STORE
+        versionCode < MIN_VERSION_CODE -> Kind.OUTDATED
+        else -> Kind.OK
+    }
+
+    fun sourceLabel(installer: String?): String = when (installer) {
+        "org.fdroid.fdroid", "org.fdroid.basic", "com.looker.droidify", "com.machiav3lli.fdroid", "in.sunilpaulmathew.izzyondroid" -> "F-Droid"
+        "com.android.vending" -> "Google Play"
+        null, "", "com.google.android.packageinstaller", "com.android.packageinstaller" -> "GitHub / APK"
+        else -> installer
+    }
+}
+
+/** Package install command per engine. */
+object PackageCommands {
+    private val valid = Regex("[A-Za-z0-9][A-Za-z0-9+._\\-]*")
+    fun validate(names: List<String>): List<String> = names.map { it.trim() }.filter { it.isNotEmpty() }.onEach { require(it.matches(valid)) { "invalid package name: $it" } }
+    fun termux(names: List<String>, update: Boolean = false): String {
+        val n = validate(names).joinToString(" ")
+        val opts = "-o Dpkg::Options::=--force-confnew"
+        return "export DEBIAN_FRONTEND=noninteractive; " + (if (update) "pkg update -y $opts && " else "") + "pkg install -y $opts $n"
+    }
+    fun alpine(names: List<String>, update: Boolean = false): String = (if (update) "apk update && " else "") + "apk add --no-progress " + validate(names).joinToString(" ")
+    /** Termux package names → Alpine (apk) names. */
+    fun toAlpine(names: List<String>): List<String> = names.flatMap { when (it) {
+        "python" -> listOf("python3", "py3-pip"); "nodejs-lts", "nodejs" -> listOf("nodejs", "npm"); "openjdk-17" -> listOf("openjdk17-jdk")
+        "openjdk-21" -> listOf("openjdk21-jdk"); "rust" -> listOf("rust", "cargo"); "golang" -> listOf("go"); "clang" -> listOf("clang", "build-base")
+        else -> listOf(it) } }.distinct()
+    val DEV_TOOLS = listOf("git", "python", "nodejs-lts", "openjdk-17", "clang", "make", "cmake", "rust", "golang")
+}
+
+/** Very small ANSI SGR parser → spans (for terminal rendering). */
+object Ansi {
+    data class Span(val text: String, val fg: Int? = null, val bold: Boolean = false)
+    private val esc = Regex("\u001B\\[([0-9;?]*)([A-Za-z])")
+
+    fun parse(s: String): List<Span> {
+        val out = ArrayList<Span>()
+        var fg: Int? = null; var bold = false; var last = 0
+        for (m in esc.findAll(s)) {
+            if (m.range.first > last) out += Span(s.substring(last, m.range.first), fg, bold)
+            last = m.range.last + 1
+            if (m.groupValues[2] != "m") continue
+            val codes = m.groupValues[1].split(';').map { it.toIntOrNull() ?: 0 }
+            var i = 0
+            while (i < codes.size) {
+                val c = codes[i]
+                when {
+                    c == 0 -> { fg = null; bold = false }
+                    c == 1 -> bold = true
+                    c == 22 -> bold = false
+                    c == 39 -> fg = null
+                    c in 30..37 -> fg = c - 30
+                    c in 90..97 -> fg = c - 90 + 8
+                    c == 38 && codes.getOrNull(i + 1) == 5 -> { fg = codes.getOrNull(i + 2)?.let { if (it < 16) it else null }; i += 2 }
+                    c == 38 && codes.getOrNull(i + 1) == 2 -> i += 4
+                }
+                i++
+            }
+        }
+        if (last < s.length) out += Span(s.substring(last), fg, bold)
+        return out.map { it.copy(text = it.text.replace("\r\n", "\n").replace(Regex("[^\n]*\r(?!\n)"), "")) }.filter { it.text.isNotEmpty() }
+    }
+
+    fun strip(s: String) = parse(s).joinToString("") { it.text }
+}

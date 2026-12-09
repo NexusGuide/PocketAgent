@@ -1,0 +1,106 @@
+# BUILD_NOTES — exact toolchain that worked (sandbox: Debian 13 aarch64, 2 CPU, 7 GB RAM)
+
+## 1. JDK
+- JDK 17 aarch64 at `/workspace/tools/jdk` (pre-installed). `export JAVA_HOME=/workspace/tools/jdk`.
+
+## 2. Network proxy (the reason `sdkmanager` failed)
+The sandbox reaches the internet only through an authenticated HTTP proxy given in `$HTTPS_PROXY`
+(`http://<user>:<pass>@host:port`, user contains `:` and is URL-encoded). Java's built-in proxy auth for
+HTTPS CONNECT tunnels does not work with it, so `sdkmanager` failed with "IO exception while downloading manifest".
+Fix: a tiny local forwarding proxy that injects the `Proxy-Authorization` header:
+
+```bash
+cd /workspace/tools/proxy && nohup setsid python3 fwd.py > fwd.log 2>&1 < /dev/null &   # listens on 127.0.0.1:3128
+```
+(`/workspace/tools/proxy/fwd.py` — reads `$HTTPS_PROXY`, chains CONNECT/plain requests to it.)
+Gradle uses it via `systemProp.http(s).proxyHost=127.0.0.1 / proxyPort=3128` in `gradle.properties`.
+`/workspace/tools/build.sh` restarts it automatically if it is not running.
+
+## 3. Android SDK packages
+```bash
+yes | /workspace/tools/android-sdk/cmdline-tools/latest/bin/sdkmanager --sdk_root=/workspace/tools/android-sdk \
+  --proxy=http --proxy_host=127.0.0.1 --proxy_port=3128 \
+  "platforms;android-34" "build-tools;34.0.0" "platform-tools"
+```
+`local.properties`: `sdk.dir=/workspace/tools/android-sdk`
+
+## 4. arm64 aapt2 (Google ships x86_64 only)
+- Downloaded `android-sdk-tools-static-aarch64.zip` from
+  https://github.com/lzhiyong/android-sdk-tools/releases/download/35.0.2/ → unzipped to `/workspace/tools/arm-sdk-tools`.
+- `gradle.properties`: `android.aapt2FromMavenOverride=/workspace/tools/arm-sdk-tools/build-tools/aapt2`
+- Also replaced the x86_64 `aapt`, `aapt2`, `aidl`, `zipalign` inside `build-tools/34.0.0/` with the arm64 ones
+  (originals kept in `build-tools/34.0.0/x86_orig/`). `apksigner` is a jar and works as-is.
+
+## 5. Gradle / plugins
+- Gradle 8.7 (wrapper; distribution also unpacked at `/workspace/tools/gradle-8.7`)
+- AGP 8.5.2 · Kotlin 1.9.24 · Compose compiler 1.5.14 · KSP 1.9.24-1.0.20 · kotlinx-serialization plugin 1.9.24
+- `org.gradle.jvmargs=-Xmx3g`, `org.gradle.workers.max=2`, daemon off.
+- Release: `isMinifyEnabled = false` (R8 not used — JGit would need many keep rules), core library desugaring on,
+  `resourceConfigurations = fa, en`.
+- Key libraries: Room 2.6.1, security-crypto 1.1.0-alpha06, OkHttp 4.12.0, kotlinx-serialization-json 1.6.3,
+  JGit 5.13.3.202401111512-r (+ slf4j-nop), java-diff-utils 4.12, navigation-compose 2.7.7, appcompat 1.7.0.
+
+## 6. Build commands
+Builds take 1–3 min, longer than the sandbox's 120 s command limit, so they run detached:
+```bash
+nohup setsid /workspace/tools/build.sh assembleRelease testReleaseUnitTest >/dev/null 2>&1 </dev/null &
+cat /tmp/gbuild.status   # "running" or "done <exit code>"; log in /tmp/gbuild.log
+```
+
+## 7. Signing
+Release keystore generated with keytool:
+```bash
+keytool -genkeypair -keystore keystore/pocketagent-release.jks -storetype JKS -alias pocketagent \
+  -keyalg RSA -keysize 2048 -validity 10000 -storepass '<your-password>' -keypass '<your-password>' \
+  -dname "CN=Pocket Agent, OU=Dev, O=PocketAgent, L=Tehran, C=IR"
+```
+- File: `keystore/pocketagent-release.jks`, alias `pocketagent`
+- Store password: `<your-password>` · Key password: `<your-password>`
+- Read by `app/build.gradle.kts` from `keystore/keystore.properties`.
+- Cert SHA-256: `98:06:47:89:5c:d0:f3:bd:b9:fc:c4:36:e9:9e:38:df:35:52:ca:8d:77:2e:bf:93:76:e5:5c:68:e3:bf:92:8a`
+Keep this keystore: future updates must be signed with the same key to install over v0.1.
+v1.0 (versionCode 2) is signed with the same key; `apksigner verify --print-certs` shows the identical certificate SHA-256 digest `980647895cd0f3bdb9fcc436e99e38df3552ca8d772ebf9376e55c68e3bf928a`.
+
+## 8. Verification
+```bash
+BT=/workspace/tools/android-sdk/build-tools/34.0.0
+$BT/aapt2 dump badging dist/PocketAgent-v1.0.apk | head        # package com.pocketagent.app, versionCode 2, versionName 1.0, minSdk 26, targetSdk 34
+java -jar $BT/lib/apksigner.jar verify --verbose --print-certs dist/PocketAgent-v1.0.apk   # Verified using v2 scheme: true; cert digest as above
+```
+
+## 9. Android-specific JGit notes
+- `user.home` is set to `filesDir` at startup (JGit reads `~/.gitconfig`).
+- A `~/.gitconfig` with `gc.auto = 0`, `gc.autopacklimit = 0` is written on first start because JGit's GC pid-lock
+  calls `java.lang.management.ManagementFactory` (absent on Android). JMX stats registration is off by default in 5.13.
+
+## 10. v1.0 notes
+- No new third-party libraries were added (Markdown renderer, MCP client, BM25/embedding index and diff side-by-side use existing deps:
+  OkHttp, kotlinx-serialization, java-diff-utils `DiffRowGenerator`).
+- Room schema v2 (`app/schemas/.../2.json`) with `AppDatabase.MIGRATION_1_2` (ALTER TABLE ×5 + `terminal` table). The SQL was checked against
+  the exported schema with a sqlite3 script (migrated v1 DB == fresh v2 DB). `fallbackToDestructiveMigrationOnDowngrade()` only.
+- Kotlin gotcha hit during the build: KDoc/comments containing `rules/*.mdc` open a *nested* block comment in Kotlin → avoid `/*` inside comments.
+- Commands used: `nohup setsid /workspace/tools/build.sh testReleaseUnitTest assembleRelease &` → `cp app/build/outputs/apk/release/app-release.apk dist/PocketAgent-v1.0.apk`.
+- R8 left OFF (`isMinifyEnabled = false`) — a minified APK could not be smoke-tested on a device in this sandbox (JGit/Tink reflection).
+- Manifest additions: FOREGROUND_SERVICE(+_DATA_SYNC), POST_NOTIFICATIONS, com.termux.permission.RUN_COMMAND, MANAGE_EXTERNAL_STORAGE,
+  READ/WRITE_EXTERNAL_STORAGE (maxSdk 32/29), `<queries>` for com.termux, `AgentService` (foregroundServiceType=dataSync),
+  `TermuxResultReceiver` (not exported), MainActivity `launchMode=singleTop` (notification → chat), FileProvider `files-path` for crash-log sharing.
+
+## 11. v1.1 notes
+- versionCode 3 / versionName 1.1, same keystore (`keystore/pocketagent-release.jks`); cert SHA-256 unchanged (`980647895cd0…928a`).
+- New dependency: `androidx.biometric:biometric:1.1.0` (app lock). Fonts in `res/font` (Inter 4.0 static TTFs from github.com/rsms/inter release zip `extras/ttf`; Vazirmatn v33.003 from github.com/rastikerdar/vazirmatn release zip `fonts/ttf`).
+- **proot bundling** (built-in Linux):
+  ```bash
+  # Termux repo indexes: https://packages.termux.dev/apt/termux-main/dists/stable/main/binary-{aarch64,arm,x86_64}/Packages
+  # downloaded proot_5.1.107.104, libtalloc_2.5.0, libandroid-shmem_0.7 .debs per arch, unpacked with dpkg-deb -x
+  pip install --user patchelf      # → ~/.local/bin/patchelf 0.19.3
+  cp usr/bin/proot jniLibs/<abi>/libproot.so ; cp usr/libexec/proot/loader jniLibs/<abi>/libproot-loader.so ; (loader32 → libproot-loader32.so)
+  cp usr/lib/libtalloc.so.2.5.0 jniLibs/<abi>/libtalloc.so ; cp usr/lib/libandroid-shmem.so jniLibs/<abi>/
+  patchelf --replace-needed libtalloc.so.2 libtalloc.so --remove-rpath jniLibs/<abi>/libproot.so
+  patchelf --set-soname libtalloc.so jniLibs/<abi>/libtalloc.so
+  ```
+  ABI map: aarch64→arm64-v8a, arm→armeabi-v7a, x86_64→x86_64. Working copies in `/workspace/tools/proot/`.
+  `app/build.gradle.kts`: `packaging { jniLibs { useLegacyPackaging = true; keepDebugSymbols += "**/*.so" } }` → manifest `extractNativeLibs=true` (binaries must exist on disk in `nativeLibraryDir`). At run time: `LD_LIBRARY_PATH=nativeLibraryDir`, `PROOT_LOADER`, `PROOT_LOADER_32`, `PROOT_TMP_DIR=cacheDir/proot-tmp`.
+- Test fixtures: `app/src/test/resources/exec/` (Alpine `latest-releases-*.yaml` snapshots, small GNU/PAX tar.gz made with Python `tarfile`). `ExecTest.realAlpineMinirootfs` extracts `/workspace/tools/alpine/mini-aarch64.tar.gz` when present (skipped otherwise).
+- Vector drawables (brand marks, adaptive icon) were previewed with a small converter `/workspace/tools/vd2svg.py` (VectorDrawable → SVG → PNG via cairosvg); previews: `work/pocketagent-v1.1-icon-preview.png`, `work/pocketagent-v1.1-brand-marks.png`.
+- Kotlin gotcha hit: `a ?: b == "x"` parses as `(a ?: b) == "x"` (elvis binds tighter than ==) — caught by the keep_running unit test.
+- Commands: `nohup setsid /workspace/tools/build.sh testReleaseUnitTest assembleRelease &` → `cp app/build/outputs/apk/release/app-release.apk dist/PocketAgent-v1.1.apk`.
