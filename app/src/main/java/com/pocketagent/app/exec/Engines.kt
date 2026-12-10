@@ -13,6 +13,7 @@ import com.pocketagent.app.termux.TermuxResultReceiver
 import com.pocketagent.app.termux.TermuxRunner
 import com.pocketagent.app.workspace.ProjectRepo
 import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import okhttp3.Request
@@ -38,7 +39,8 @@ data class TermuxStatus(
 
 /**
  * Runs commands on the selected engine and streams their output.
- * Termux: RUN_COMMAND in background mode, output tailed from /sdcard/PocketAgent/.run/<id>/log.
+ * Termux: RUN_COMMAND in background mode; output through the result PendingIntent + polls of a log in Termux's home
+ * (v1.3.1), or — legacy, opt-in — tailed from /sdcard/PocketAgent/.run/<id>/log.
  * Built-in: proot (bundled as libproot.so) + Alpine minirootfs in filesDir/linux/rootfs.
  */
 class ExecManager(private val context: Context, private val settings: SettingsStore, private val projects: ProjectRepo, val termux: TermuxRunner) {
@@ -56,9 +58,11 @@ class ExecManager(private val context: Context, private val settings: SettingsSt
     val installer by lazy { ToolInstaller(this, File(context.filesDir, "tool_install.json")) }
 
     /** Records (or clears) the Termux issue a result shows. */
-    fun noteTermuxResult(r: CmdResult?) {
+    fun noteTermuxResult(r: CmdResult?, output: String = "") {
         if (r == null) return
-        val issue = com.pocketagent.app.termux.TermuxIssues.detect(r.error, if (r.error != null) r.stdout.takeLast(2000) + r.stderr.takeLast(2000) else null)
+        val issue = com.pocketagent.app.termux.TermuxIssues.detect(r.error, if (r.error != null) r.stdout.takeLast(2000) + r.stderr.takeLast(2000) + output.takeLast(2000) else null)
+            // v1.3.1: a command that ran but failed on shared storage (EPERM) → Termux needs "All files access"
+            ?: if (r.error == null && r.exitCode != null && r.exitCode != 0) com.pocketagent.app.termux.TermuxIssues.detectStorage(r.stdout.takeLast(4000) + "\n" + r.stderr.takeLast(2000) + "\n" + output.takeLast(4000)) else null
         if (issue != null) termuxIssue.value = issue
         else if (r.error == null && r.exitCode != null) termuxIssue.value = null
     }
@@ -161,7 +165,7 @@ class ExecManager(private val context: Context, private val settings: SettingsSt
             val r = if (t == null) job.getCompleted() else null
             val state = when { cancel.isCompleted && r?.error?.startsWith("Timed out") != true -> "cancelled"; r == null -> "failed"; r.error?.startsWith("Timed out") == true -> "timeout"; r.ok -> "done"; else -> "failed" }
             runs.update { l -> l.map { if (it.id == id) it.copy(state = state, exitCode = r?.exitCode, error = r?.error ?: t?.message) else it } }
-            if (engine == EngineKind.TERMUX && state != "cancelled") noteTermuxResult(r)
+            if (engine == EngineKind.TERMUX && state != "cancelled") noteTermuxResult(r, buf.toString().takeLast(6000))
             cancels.remove(id); tick.value = tick.value + 1
         }
         if (keepRunning) {
@@ -189,16 +193,99 @@ class ExecManager(private val context: Context, private val settings: SettingsSt
         if (!termux.hasPermission()) return CmdResult("", "", null, com.pocketagent.app.termux.TermuxIssues.M_PERMISSION + " Permission com.termux.permission.RUN_COMMAND not granted (Settings → Execution).")
         val cwdT = if (cwdHost == null) TermuxRunner.HOME else PathMapper.toTermux(cwdHost.absolutePath)
             ?: return CmdResult("", "", null, "This project is in app-private storage that Termux cannot read. Settings → Execution → Project folder → Move projects to the shared folder, then retry.")
-        if (!termuxStreamingPossible()) {
-            // No shared-storage access: fall back to a non-streamed run (result via PendingIntent).
-            emit("[no All-files access: output appears when the command finishes]\n")
-            val r = coroutineScope {
-                val d = async { termux.run(cmd, cwdT, if (keep) 3600 else timeoutSec) }
-                select2(d, cancel)
-            } ?: return CmdResult("", "", null, "Cancelled")
-            emit(r.stdout); if (r.stderr.isNotEmpty()) emit(r.stderr)
-            return r.copy(stdout = "", stderr = "")
+        // v1.3.1: the result PendingIntent is the primary channel; the shared-folder log is an opt-in legacy fallback
+        return if (settings.state.value.termuxSharedIpc && termuxStreamingPossible()) runTermuxShared(id, cmd, cwdT, timeoutSec, keep, cancel, emit)
+            else runTermuxHome(id, cmd, cwdT, timeoutSec, keep, cancel, emit)
+    }
+
+    /**
+     * v1.3.1: runs [cmd] through RUN_COMMAND with its log in Termux's own home (no shared storage needed). Live output comes
+     * from small RUN_COMMAND polls; the final result bundle carries the exit code and the log's tail.
+     */
+    private suspend fun runTermuxHome(id: String, cmd: String, cwdT: String, timeoutSec: Int, keep: Boolean, cancel: CompletableDeferred<Unit>, emit: (String) -> Unit): CmdResult = coroutineScope {
+        val tDir = TermuxHomeRun.runDir(id)
+        val script = TermuxHomeRun.wrap(cmd, tDir, cwdT, mapOf("TERM" to "xterm-256color", "POCKET_AGENT_RUN" to id))
+        val lock = kotlinx.coroutines.sync.Mutex()
+        val utf8 = Utf8Chunks()
+        var shown = 0L                       // log bytes already emitted
+        val answeredF = java.util.concurrent.atomic.AtomicBoolean(false)   // Termux answered at least once (a poll or the final result)
+        val runningF = java.util.concurrent.atomic.AtomicBoolean(false)    // the wrapper started the command (pid file seen)
+        var termRes = termux.sendBackgroundResult(script, cwdT)
+        val start = System.currentTimeMillis()
+        val poller = launch {
+            var every = 1500L
+            while (isActive) {
+                delay(every)
+                if (termRes.isCompleted) break
+                val r = termux.run(TermuxHomeRun.pollScript(tDir, shown), TermuxRunner.HOME, 12)
+                val p = if (r.error == null) TermuxHomeRun.parsePoll(r.stdout) else null
+                if (p == null) { every = 3000L; continue }
+                answeredF.set(true)
+                if (p.running) runningF.set(true)
+                lock.withLock { if (!termRes.isCompleted && p.bytes.isNotEmpty()) { shown += p.bytes.size; emit(utf8.feed(p.bytes)) } }
+                every = if (System.currentTimeMillis() - start > 60_000) 3000L else if (p.bytes.size >= TermuxHomeRun.POLL_BYTES) 300L else 1500L
+            }
         }
+        var sentAt = start
+        var woke = false
+        var killedFor: String? = null        // "Cancelled" / "Timed out…" once a kill was sent
+        var killedAt = 0L
+        var result: CmdResult? = null
+        try {
+            while (result == null) {
+                delay(200)
+                if (termRes.isCompleted) {
+                    answeredF.set(true)
+                    val r = termRes.getCompleted()
+                    poller.cancelAndJoin()
+                    val f = r?.takeIf { it.error == null }?.let { TermuxHomeRun.parseFinal(it.stdout) }
+                    result = lock.withLock {
+                        when {
+                            r == null -> CmdResult("", "", null, killedFor ?: "Cancelled")
+                            f != null -> {
+                                val (skipped, bytes) = TermuxHomeRun.rest(shown, f)
+                                if (skipped > 0) { emit(utf8.flush()); utf8.reset(); emit("\n[… $skipped bytes of output not shown …]\n") }
+                                emit(utf8.feed(bytes)); emit(utf8.flush())
+                                CmdResult("", "", f.exitCode, killedFor)
+                            }
+                            r.error != null -> CmdResult("", "", r.exitCode, r.error + (r.stderr.trim().takeIf { it.isNotEmpty() }?.let { "\n" + it.take(1500) } ?: ""))
+                            // the wrapper itself failed (e.g. Termux home not writable): show what Termux printed
+                            else -> { emit(r.stdout); if (r.stderr.isNotEmpty()) emit(r.stderr); CmdResult("", "", r.exitCode, killedFor) }
+                        }
+                    }
+                    break
+                }
+                if (killedFor != null) {
+                    // kill sent: wait a little for the final result (it carries the output), then give up
+                    if (System.currentTimeMillis() - killedAt > 6000) { poller.cancelAndJoin(); result = CmdResult("", "", null, killedFor) }
+                    continue
+                }
+                if (cancel.isCompleted) { killedFor = "Cancelled"; killedAt = System.currentTimeMillis(); termux.sendBackground(CommandWrapper.killScript(tDir), TermuxRunner.HOME); continue }
+                if (!keep && System.currentTimeMillis() - start > timeoutSec * 1000L) {
+                    killedFor = "Timed out after ${timeoutSec}s (process killed)"; killedAt = System.currentTimeMillis()
+                    termux.sendBackground(CommandWrapper.killScript(tDir), TermuxRunner.HOME); continue
+                }
+                if (!answeredF.get() && !runningF.get() && System.currentTimeMillis() - sentAt > 12_000) {
+                    if (!woke && com.pocketagent.app.PocketAgentApp.instance.agent.appInForeground) {
+                        // no answer at all: Termux is probably not running / blocked in the background → open it once and retry
+                        woke = true
+                        emit("[Termux did not answer — opening Termux and retrying once…]\n")
+                        termux.bringToFront()
+                        if (!answeredF.get() && !runningF.get()) { termRes = termux.sendBackgroundResult(script, cwdT); sentAt = System.currentTimeMillis() }
+                    } else {
+                        poller.cancelAndJoin()
+                        result = CmdResult("", "", null, com.pocketagent.app.termux.TermuxIssues.M_NO_RESPONSE +
+                            " Termux did not answer within 12 s" + (if (woke) " (even after opening it)" else "") +
+                            ". Android or the battery saver is probably blocking Termux in the background: allow Termux to run in the background (battery: No restrictions, Autostart on Xiaomi) and to display over other apps.")
+                    }
+                }
+            }
+        } finally { poller.cancel() }
+        result!!
+    }
+
+    /** Legacy (≤ v1.3) channel: output tailed from the shared folder; needs Termux "All files access" on Android 11+. */
+    private suspend fun runTermuxShared(id: String, cmd: String, cwdT: String, timeoutSec: Int, keep: Boolean, cancel: CompletableDeferred<Unit>, emit: (String) -> Unit): CmdResult {
         val hostDir = File(runRoot, id).apply { mkdirs() }
         val tDir = PathMapper.toTermux(hostDir.absolutePath)!!
         val script = CommandWrapper.wrap(cmd, tDir, cwdT, mapOf("TERM" to "xterm-256color", "POCKET_AGENT_RUN" to id))
@@ -228,7 +315,7 @@ class ExecManager(private val context: Context, private val settings: SettingsSt
                     } else if (!started && System.currentTimeMillis() - answeredAt > 3000) {
                         // Termux ran our wrapper but nothing reached the shared folder → it cannot write there
                         result = CmdResult("", "", r?.exitCode, com.pocketagent.app.termux.TermuxIssues.M_NO_OUTPUT +
-                            " Termux ran the command but its output never reached the shared folder (${hostDir.absolutePath}). In Termux run termux-setup-storage and allow file access." +
+                            " Termux ran the command but its output never reached the shared folder (${hostDir.absolutePath}). Termux needs \"All files access\" (Settings → Apps → Termux → Permissions → Files and media → Allow management of all files)." +
                             ((r?.stderr.orEmpty() + "\n" + r?.stdout.orEmpty()).trim().takeIf { it.isNotEmpty() }?.let { "\n" + it.take(1500) } ?: ""))
                     }
                 }

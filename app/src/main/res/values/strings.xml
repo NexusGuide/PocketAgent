@@ -671,4 +671,20 @@
     <string name="effort_recommended">پیشنهادی</string>
     <string name="effort_max_usage">۵ برابر مصرف یا بیشتر</string>
     <string name="effort_unsupported">این مدل تنظیم تلاش ندارد؛ چیزی ارسال نمی‌شود.</string>
+    <string name="tx_issue_all_files">Termux به «دسترسی به همهٔ فایل‌ها» نیاز دارد</string>
+    <string name="tx_fix_all_files_body">Termux دستورها را اجرا می‌کند، اما اندروید اجازه نمی‌دهد فایل‌های پروژه را در حافظهٔ مشترک بنویسد (Operation not permitted). در تنظیمات اندروید: برنامه‌ها ← Termux ← مجوزها ← فایل‌ها و رسانه ← «اجازهٔ مدیریت همهٔ فایل‌ها» را روشن کنید، سپس دوباره امتحان کنید.</string>
+    <string name="tx_fix_storage_body2">Termux به فایل‌های حافظهٔ مشترک دسترسی ندارد. «دسترسی به همهٔ فایل‌ها» را برای Termux روشن کنید (برنامه‌ها ← Termux ← مجوزها ← فایل‌ها و رسانه ← اجازهٔ مدیریت همهٔ فایل‌ها). در نسخه‌های قدیمی‌تر اندروید این دستور را در Termux اجرا کنید:</string>
+    <string name="tx_open_all_files">دسترسی فایل Termux</string>
+    <string name="tx_all_files_hint">برای ساختن پروژه‌ها در این پوشه، Termux به «دسترسی به همهٔ فایل‌ها» نیاز دارد.</string>
+    <string name="tx_shared_ipc">خروجی زنده از پوشهٔ مشترک (قدیمی)</string>
+    <string name="tx_shared_ipc_desc">معمولاً خاموش بماند: خروجی مستقیم از Termux برمی‌گردد و به حافظه نیازی ندارد.</string>
+    <string name="effort_maybe_ignored">ممکن است این مدل تنظیم تلاش را نادیده بگیرد.</string>
+    <string name="effort_try_anyway">به‌هرحال امتحان کن</string>
+    <string name="voice_toggle_hint">نگه‌داشتن دکمهٔ میکروفون زبان را بین فارسی و انگلیسی عوض می‌کند.</string>
+    <string name="voice_cloud">تبدیل گفتار در فضای ابری (Whisper)</string>
+    <string name="voice_cloud_desc">صدا با کلید OpenAI یا Groq شما به متن تبدیل می‌شود و زبان خودکار تشخیص داده می‌شود.</string>
+    <string name="voice_cloud_needs_key">برای این گزینه یک کلید OpenAI یا Groq اضافه کنید.</string>
+    <string name="voice_transcribing">در حال تبدیل گفتار به متن…</string>
+    <string name="voice_cloud_failed">تبدیل گفتار ناموفق بود: %1$s</string>
+    <string name="voice_lang_now">زبان گفتار: %1$s</string>
 </resources>

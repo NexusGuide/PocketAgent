@@ -155,6 +155,16 @@ fun SettingsHubScreen(nav: NavController) {
                     RadioButton(s.voiceLanguage == k, null); Spacer(Modifier.width(8.dp)); Text(l)
                 }
             }
+            Text(stringResource(R.string.voice_toggle_hint), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant, modifier = Modifier.padding(8.dp))
+            // v1.3.1: optional cloud transcription (Whisper) when an OpenAI or Groq key exists
+            val cloudOk = providers.any { com.pocketagent.app.util.VoiceLang.cloudModel(it.type.name) != null && it.apiKey.isNotBlank() }
+            Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(stringResource(R.string.voice_cloud))
+                    Text(stringResource(if (cloudOk) R.string.voice_cloud_desc else R.string.voice_cloud_needs_key), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                }
+                Switch(s.voiceCloud && cloudOk, { v -> app.settings.update { it.copy(voiceCloud = v) } }, enabled = cloudOk)
+            }
         }
     }, confirmButton = { TextButton(onClick = { voiceDialog = false }) { Text(stringResource(R.string.close)) } })
 

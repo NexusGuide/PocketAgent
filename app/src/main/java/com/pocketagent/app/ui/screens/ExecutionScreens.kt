@@ -215,6 +215,18 @@ fun ExecutionScreen(nav: NavController) {
                         Switch(s.sharedStorage, { v -> app.settings.update { it.copy(sharedStorage = v) }; app.projects.refresh(); tick++ })
                     }
                     Ltr { Text(app.projects.sharedRoot.path + "\n→ ~/storage/shared/PocketAgent/projects", fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                    // v1.3.1: projects on shared storage are written by Termux during builds → Termux needs All files access
+                    if (s.sharedStorage && Build.VERSION.SDK_INT >= 30) {
+                        Text(stringResource(R.string.tx_all_files_hint), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        PillButton(stringResource(R.string.tx_open_all_files), { com.pocketagent.app.ui.components.openTermuxAllFilesAccess(context) }, small = true)
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(stringResource(R.string.tx_shared_ipc))
+                            Text(stringResource(R.string.tx_shared_ipc_desc), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Switch(s.termuxSharedIpc, { v -> app.settings.update { it.copy(termuxSharedIpc = v) } })
+                    }
                     val pending = remember(tick, s.sharedStorage) { app.projects.countIn(shared = false) }
                     if (s.sharedStorage && pending > 0) PillButton(stringResource(R.string.migrate_n, pending), {
                         scope.launch { val n = app.projects.moveAll(true); Toast.makeText(context, context.getString(R.string.moved_n, n), Toast.LENGTH_SHORT).show(); tick++ }

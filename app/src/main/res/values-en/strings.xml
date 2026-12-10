@@ -671,4 +671,20 @@
     <string name="effort_recommended">Recommended</string>
     <string name="effort_max_usage">5× or more usage</string>
     <string name="effort_unsupported">This model has no effort control; nothing extra is sent.</string>
+    <string name="tx_issue_all_files">Termux needs “All files access”</string>
+    <string name="tx_fix_all_files_body">Termux runs commands, but Android blocks it from writing your project files in shared storage (Operation not permitted). In Android Settings → Apps → Termux → Permissions → Files and media, turn on “Allow management of all files”, then try again.</string>
+    <string name="tx_fix_storage_body2">Termux can’t access files in shared storage. Turn on “All files access” for Termux (Apps → Termux → Permissions → Files and media → Allow management of all files). On older Android versions, run this in Termux:</string>
+    <string name="tx_open_all_files">Termux file access</string>
+    <string name="tx_all_files_hint">To build projects in this folder, Termux needs “All files access”.</string>
+    <string name="tx_shared_ipc">Live output via the shared folder (legacy)</string>
+    <string name="tx_shared_ipc_desc">Leave off normally: output comes straight back from Termux and needs no storage.</string>
+    <string name="effort_maybe_ignored">May be ignored by this model.</string>
+    <string name="effort_try_anyway">Try anyway</string>
+    <string name="voice_toggle_hint">Long-press the mic to switch between Persian and English.</string>
+    <string name="voice_cloud">Cloud transcription (Whisper)</string>
+    <string name="voice_cloud_desc">Speech is transcribed with your OpenAI or Groq key, with automatic language detection.</string>
+    <string name="voice_cloud_needs_key">Add an OpenAI or Groq key to use this.</string>
+    <string name="voice_transcribing">Transcribing…</string>
+    <string name="voice_cloud_failed">Transcription failed: %1$s</string>
+    <string name="voice_lang_now">Voice language: %1$s</string>
 </resources>

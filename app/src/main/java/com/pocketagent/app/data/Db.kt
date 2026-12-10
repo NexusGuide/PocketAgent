@@ -165,17 +165,20 @@ interface ChatDao {
 abstract class AppDatabase : RoomDatabase() {
     abstract fun chatDao(): ChatDao
     companion object {
+        const val TERMINAL_SQL = "CREATE TABLE IF NOT EXISTS `terminal` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `projectName` TEXT NOT NULL, `command` TEXT NOT NULL, `cwd` TEXT NOT NULL, `stdout` TEXT NOT NULL, `stderr` TEXT NOT NULL, `exitCode` INTEGER, `error` TEXT, `source` TEXT NOT NULL, `running` INTEGER NOT NULL, `startedAt` INTEGER NOT NULL, `durationMs` INTEGER NOT NULL)"
+
         /** v0.1 → v1.0: keeps existing chats. SQL mirrors schemas/2.json exactly. */
+        val MIGRATION_1_2_SQL = listOf(
+            "ALTER TABLE `chats` ADD COLUMN `background` INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE `chats` ADD COLUMN `taskState` TEXT",
+            "ALTER TABLE `messages` ADD COLUMN `extraContext` TEXT",
+            "ALTER TABLE `messages` ADD COLUMN `attachmentsJson` TEXT",
+            "ALTER TABLE `messages` ADD COLUMN `hasCheckpoint` INTEGER NOT NULL DEFAULT 0",
+            TERMINAL_SQL,
+            "CREATE INDEX IF NOT EXISTS `index_terminal_projectName` ON `terminal` (`projectName`)",
+        )
         val MIGRATION_1_2 = object : androidx.room.migration.Migration(1, 2) {
-            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
-                db.execSQL("ALTER TABLE `chats` ADD COLUMN `background` INTEGER NOT NULL DEFAULT 0")
-                db.execSQL("ALTER TABLE `chats` ADD COLUMN `taskState` TEXT")
-                db.execSQL("ALTER TABLE `messages` ADD COLUMN `extraContext` TEXT")
-                db.execSQL("ALTER TABLE `messages` ADD COLUMN `attachmentsJson` TEXT")
-                db.execSQL("ALTER TABLE `messages` ADD COLUMN `hasCheckpoint` INTEGER NOT NULL DEFAULT 0")
-                db.execSQL(TERMINAL_SQL)
-                db.execSQL("CREATE INDEX IF NOT EXISTS `index_terminal_projectName` ON `terminal` (`projectName`)")
-            }
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) { MIGRATION_1_2_SQL.forEach { db.execSQL(it) } }
         }
         /** v1.1 → v1.2: chats.pinned. SQL mirrors schemas/3.json (checked by MigrationTest). */
         val MIGRATION_2_3_SQL = listOf("ALTER TABLE `chats` ADD COLUMN `pinned` INTEGER NOT NULL DEFAULT 0")
@@ -198,7 +201,6 @@ abstract class AppDatabase : RoomDatabase() {
         /** Escapes a user search term for a LIKE pattern with ESCAPE '\\' and wraps it in %…%. */
         fun likePattern(term: String): String = "%" + term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
 
-        const val TERMINAL_SQL = "CREATE TABLE IF NOT EXISTS `terminal` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `projectName` TEXT NOT NULL, `command` TEXT NOT NULL, `cwd` TEXT NOT NULL, `stdout` TEXT NOT NULL, `stderr` TEXT NOT NULL, `exitCode` INTEGER, `error` TEXT, `source` TEXT NOT NULL, `running` INTEGER NOT NULL, `startedAt` INTEGER NOT NULL, `durationMs` INTEGER NOT NULL)"
 
         fun build(context: Context) = Room.databaseBuilder(context, AppDatabase::class.java, "pocketagent.db")
             .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)

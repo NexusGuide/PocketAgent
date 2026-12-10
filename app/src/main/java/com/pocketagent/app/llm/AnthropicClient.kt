@@ -66,15 +66,21 @@ class AnthropicClient(private val p: ProviderConfig) : LlmClient {
     /** v1.3: the request body (exposed for EffortTest). Thinking is only enabled when the open tool turn carries its thinking blocks. */
     internal fun buildBody(req: LlmRequest, plan: EffortPlan): JsonObject {
         val budget = plan.anthropicBudget?.takeIf { canThink(req.messages) }
+        val level = plan.anthropicEffort
         return buildJsonObject {
             put("model", req.model)
-            if (budget != null) {
+            if (level != null) {
+                // v1.3.1: newer models (4.6+, 5.x, Fable, Mythos): effort + adaptive thinking (a turn may legitimately have no thinking blocks)
+                put("max_tokens", EffortMap.anthropicAdaptiveMaxTokens(req.model, level, req.maxTokens))
+                putJsonObject("thinking") { put("type", "adaptive") }
+                putJsonObject("output_config") { put("effort", level) }
+            } else if (budget != null) {
                 put("max_tokens", EffortMap.anthropicMaxTokens(req.model, budget, req.maxTokens))
                 putJsonObject("thinking") { put("type", "enabled"); put("budget_tokens", budget) }   // no temperature with thinking
             } else put("max_tokens", req.maxTokens)
             put("stream", true)
             if (req.system.isNotBlank()) put("system", req.system)
-            put("messages", convert(req.messages, withThinking = budget != null))
+            put("messages", convert(req.messages, withThinking = budget != null || level != null))
             if (req.tools.isNotEmpty()) putJsonArray("tools") {
                 req.tools.forEach { t -> addJsonObject { put("name", t.name); put("description", t.description); put("input_schema", t.parameters) } }
             }
@@ -161,7 +167,9 @@ class AnthropicClient(private val p: ProviderConfig) : LlmClient {
         val request = Request.Builder().url("$base/models?limit=100").auth().get().build()
         return Http.execute(request) { resp ->
             if (!resp.isSuccessful) throw Http.httpError(resp)
-            val arr = AppJson.parseToJsonElement(resp.body!!.string()).jsonObject["data"] as? JsonArray ?: JsonArray(emptyList())
+            val root = AppJson.parseToJsonElement(resp.body!!.string())
+            EffortMap.parseCaps(root).takeIf { it.isNotEmpty() }?.let { EffortMemory.setCaps(p, it) }
+            val arr = root.jsonObject["data"] as? JsonArray ?: JsonArray(emptyList())
             arr.mapNotNull { it.jsonObject["id"]?.jsonPrimitive?.contentOrNull }
         }
     }

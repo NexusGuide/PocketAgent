@@ -147,9 +147,52 @@ object VoiceLang {
         else -> when (appLanguage) {
             "fa" -> FA
             "en" -> EN
-            else -> if (systemLanguage.lowercase(Locale.US).let { it == "fa" || it == "per" || it == "fas" }) FA else EN
+            // v1.3.1: Persian-first — only an English device language picks English
+            else -> if (systemLanguage.lowercase(Locale.US) == "en") EN else FA
         }
     }
+
+    /** The other dictation language (secondary / allowed for detection). */
+    fun other(tag: String) = if (tag == FA) EN else FA
+
+    /** Long-press on the mic: switch the saved voice language between fa and en (from "auto", the opposite of what auto gave). */
+    fun toggled(currentTag: String): String = if (currentTag == FA) "en" else "fa"
+
+    /**
+     * v1.3.1: RecognizerIntent extras (keys inlined so this is JVM-testable). SpeechRecognizer does not auto-detect the
+     * language: EXTRA_LANGUAGE / _PREFERENCE carry [tag]; Google's recognizer also reads EXTRA_ADDITIONAL_LANGUAGES. With
+     * [detect] (setting "auto"), API 33+ enables language detection limited to fa-IR / en-US and API 34+ language switching.
+     */
+    fun extras(tag: String, sdk: Int, packageName: String, detect: Boolean): Map<String, Any> {
+        val m = LinkedHashMap<String, Any>()
+        m["android.speech.extra.LANGUAGE_MODEL"] = "free_form"
+        m["android.speech.extra.LANGUAGE"] = tag
+        m["android.speech.extra.LANGUAGE_PREFERENCE"] = tag
+        m["android.speech.extra.ONLY_RETURN_LANGUAGE_PREFERENCE"] = false
+        m["android.speech.extra.EXTRA_ADDITIONAL_LANGUAGES"] = arrayOf(other(tag))
+        m["android.speech.extra.PARTIAL_RESULTS"] = true
+        m["android.speech.extra.MAX_RESULTS"] = 1
+        m["calling_package"] = packageName
+        if (detect && sdk >= 33) {
+            m["android.speech.extra.ENABLE_LANGUAGE_DETECTION"] = true
+            m["android.speech.extra.LANGUAGE_DETECTION_ALLOWED_LANGUAGES"] = arrayListOf(tag, other(tag))
+        }
+        if (detect && sdk >= 34) {
+            m["android.speech.extra.ENABLE_LANGUAGE_SWITCH"] = "balanced"
+            m["android.speech.extra.LANGUAGE_SWITCH_ALLOWED_LANGUAGES"] = arrayListOf(tag, other(tag))
+        }
+        return m
+    }
+
+    /**
+     * Which recognition service to use: Google's (understands fa-IR) when installed, otherwise the system default (null).
+     * Some ROMs (e.g. HyperOS) make their own recognizer the default, and it falls back to English for Persian.
+     */
+    fun pickService(services: List<Pair<String, String>>): Pair<String, String>? =
+        services.firstOrNull { it.first == "com.google.android.googlequicksearchbox" } ?: services.firstOrNull { it.first == "com.google.android.tts" }
+
+    /** Whisper-compatible transcription endpoint and model for a provider type (OpenAI / Groq); null = not available. */
+    fun cloudModel(providerType: String): String? = when (providerType) { "OPENAI" -> "whisper-1"; "GROQ" -> "whisper-large-v3-turbo"; else -> null }
 
     /** Text in the composer while dictating: what was typed before the mic was tapped, then the recognised words. */
     fun compose(prefix: String, spoken: String): String {

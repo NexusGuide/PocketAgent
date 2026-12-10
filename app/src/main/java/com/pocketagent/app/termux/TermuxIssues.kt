@@ -19,6 +19,11 @@ enum class TermuxIssue {
     NOT_RUNNING,
     /** Termux was never opened, so its bootstrap (bash, pkg) is not installed yet */
     NOT_BOOTSTRAPPED,
+    /**
+     * v1.3.1: Termux runs commands but Android 11+ scoped storage blocks it from writing our files on shared storage
+     * ("Operation not permitted", EPERM) — Termux needs "All files access" (MANAGE_EXTERNAL_STORAGE).
+     */
+    ALL_FILES_ACCESS,
 }
 
 object TermuxIssues {
@@ -34,6 +39,20 @@ object TermuxIssues {
     const val M_NO_OUTPUT = "[termux:no-output]"
     const val M_BLOCKED = "[termux:blocked]"
 
+    private val sharedPath = Regex("/storage/emulated/|/sdcard/|storage/shared|/storage/self/primary")
+    /** bash printed a message of its own ("…/usr/bin/bash: line 4: …"): bash exists, so the bootstrap is installed. */
+    private val bashRan = Regex("(usr/bin/(bash|sh)|^bash): line \\d+:", RegexOption.MULTILINE)
+
+    /** True when the text shows that Termux's bash ran (so Termux is installed, opened and executing commands). */
+    fun bashRan(text: String): Boolean = bashRan.containsMatchIn(text)
+
+    /** Shared-storage problems only (used for commands that ran and failed): EPERM → All files access; EACCES → storage permission. */
+    fun detectStorage(text: String): TermuxIssue? = when {
+        text.contains("Operation not permitted", ignoreCase = true) && sharedPath.containsMatchIn(text) -> TermuxIssue.ALL_FILES_ACCESS
+        text.contains("Permission denied") && sharedPath.containsMatchIn(text) -> TermuxIssue.STORAGE
+        else -> null
+    }
+
     fun detect(error: String?, output: String? = null): TermuxIssue? {
         val e = error.orEmpty()
         val all = e + "\n" + output.orEmpty()
@@ -42,7 +61,10 @@ object TermuxIssues {
             e.startsWith(M_NO_RESPONSE) || e.startsWith(M_BLOCKED) -> TermuxIssue.NOT_RUNNING
             e.contains("did not start the command", ignoreCase = true) -> TermuxIssue.NOT_STARTED
             all.contains("allow-external-apps", ignoreCase = true) -> TermuxIssue.ALLOW_EXTERNAL_APPS
-            (all.contains("/usr/bin/bash") || all.contains("files/usr/bin")) && (all.contains("No such file", true) || all.contains("not found", true) || all.contains("does not exist", true)) -> TermuxIssue.NOT_BOOTSTRAPPED
+            // v1.3.1 device fix: EPERM on shared storage is checked before the bootstrap test (the output also has "No such file")
+            all.contains("Operation not permitted", ignoreCase = true) && sharedPath.containsMatchIn(all) -> TermuxIssue.ALL_FILES_ACCESS
+            !bashRan(all) && (all.contains("/usr/bin/bash") || all.contains("files/usr/bin")) &&
+                (all.contains("No such file", true) || all.contains("not found", true) || all.contains("does not exist", true)) -> TermuxIssue.NOT_BOOTSTRAPPED
             e.startsWith(M_NO_OUTPUT) -> TermuxIssue.STORAGE
             e.contains("did not start the command", ignoreCase = true) -> TermuxIssue.NOT_STARTED
             all.contains("allow-external-apps", ignoreCase = true) -> TermuxIssue.ALLOW_EXTERNAL_APPS
@@ -64,6 +86,8 @@ object TermuxIssues {
 
 /** v1.2 "Termux check": each condition RUN_COMMAND needs, reported separately (pure; unit-tested). null = cannot be read. */
 object TermuxDoctor {
+    /** Issues that can only happen after Termux's bash ran a command (so allow-external-apps and the bootstrap are fine). */
+    private val RAN = setOf(TermuxIssue.ALL_FILES_ACCESS, TermuxIssue.STORAGE)
     enum class Check { INSTALLED, PERMISSION, VISIBILITY, ALLOW_EXTERNAL_APPS, BOOTSTRAP, STORAGE, BACKGROUND, OVERLAY }
 
     fun evaluate(
@@ -73,9 +97,9 @@ object TermuxDoctor {
         Check.INSTALLED to (installedOk && !playStore),
         Check.PERMISSION to permission,
         Check.VISIBILITY to true,   // <queries><package android:name="com.termux"/> is declared in the manifest
-        Check.ALLOW_EXTERNAL_APPS to when { issue == TermuxIssue.ALLOW_EXTERNAL_APPS -> false; connected -> true; else -> null },
-        Check.BOOTSTRAP to when { issue == TermuxIssue.NOT_BOOTSTRAPPED -> false; connected -> true; else -> null },
-        Check.STORAGE to when { issue == TermuxIssue.STORAGE -> false; connected && issue == null -> true; else -> null },
+        Check.ALLOW_EXTERNAL_APPS to when { issue == TermuxIssue.ALLOW_EXTERNAL_APPS -> false; connected || issue in RAN -> true; else -> null },
+        Check.BOOTSTRAP to when { issue == TermuxIssue.NOT_BOOTSTRAPPED -> false; connected || issue in RAN -> true; else -> null },
+        Check.STORAGE to when { issue == TermuxIssue.STORAGE || issue == TermuxIssue.ALL_FILES_ACCESS -> false; connected && issue == null -> true; else -> null },
         Check.BACKGROUND to when { issue == TermuxIssue.NOT_RUNNING || issue == TermuxIssue.NOT_STARTED -> false; else -> termuxBatteryOk },
         Check.OVERLAY to overlayOk,
     )

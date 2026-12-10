@@ -37,6 +37,7 @@ data class Settings(
     val commandTimeout: Int = 300,
     val engine: String = "auto",             // auto | termux | builtin
     val termuxConnected: Boolean = false,    // last RUN_COMMAND test succeeded
+    val termuxSharedIpc: Boolean = false,    // v1.3.1: legacy — stream Termux output through /sdcard/PocketAgent/.run (needs Termux All files access)
     val execWizardSeen: Boolean = false,
     val accent: String = "aurora",           // accent palette id
     val fontScale: Float = 1f,
@@ -45,6 +46,7 @@ data class Settings(
     val chatProvider: String = "",
     val chatModel: String = "",
     val voiceLanguage: String = "auto",      // v1.2: auto (follow app language) | fa | en
+    val voiceCloud: Boolean = false,         // v1.3.1: transcribe with Whisper (OpenAI / Groq key), auto language detection
     val stepDetails: Boolean = false,        // v1.2: agent runs expanded (live step list) instead of the quiet one-line view
     val showMsgTokens: Boolean = false,      // v1.2: token counters under each message
     val bgTipDismissed: Boolean = false,     // v1.2: "keep running in background" tip in chat dismissed
@@ -89,6 +91,7 @@ class SettingsStore(context: Context) {
         commandTimeout = prefs.getInt("commandTimeout", 300),
         engine = prefs.getString("engine", "auto")!!,
         termuxConnected = prefs.getBoolean("termuxConnected", false),
+        termuxSharedIpc = prefs.getBoolean("termuxSharedIpc", false),
         execWizardSeen = prefs.getBoolean("execWizardSeen", false),
         accent = prefs.getString("accent", "aurora")!!,
         fontScale = prefs.getFloat("fontScale", 1f),
@@ -98,6 +101,7 @@ class SettingsStore(context: Context) {
         chatProvider = prefs.getString("chatProvider", "")!!,
         chatModel = prefs.getString("chatModel", "")!!,
         voiceLanguage = prefs.getString("voiceLanguage", "auto")!!,
+        voiceCloud = prefs.getBoolean("voiceCloud", false),
         stepDetails = prefs.getBoolean("stepDetails", false),
         showMsgTokens = prefs.getBoolean("showMsgTokens", false),
         bgTipDismissed = prefs.getBoolean("bgTipDismissed", false),
@@ -136,6 +140,7 @@ class SettingsStore(context: Context) {
             .putInt("commandTimeout", n.commandTimeout)
             .putString("engine", n.engine)
             .putBoolean("termuxConnected", n.termuxConnected)
+            .putBoolean("termuxSharedIpc", n.termuxSharedIpc)
             .putBoolean("execWizardSeen", n.execWizardSeen)
             .putString("accent", n.accent)
             .putFloat("fontScale", n.fontScale)
@@ -144,6 +149,7 @@ class SettingsStore(context: Context) {
             .putString("chatProvider", n.chatProvider)
             .putString("chatModel", n.chatModel)
             .putString("voiceLanguage", n.voiceLanguage)
+            .putBoolean("voiceCloud", n.voiceCloud)
             .putBoolean("stepDetails", n.stepDetails)
             .putBoolean("showMsgTokens", n.showMsgTokens)
             .putBoolean("bgTipDismissed", n.bgTipDismissed)

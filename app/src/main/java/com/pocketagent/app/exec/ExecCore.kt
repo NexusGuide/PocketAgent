@@ -51,6 +51,107 @@ object CommandWrapper {
 }
 
 /**
+ * v1.3.1 device fix (Android 11+ scoped storage): Termux cannot write into a folder our app created on shared storage
+ * unless Termux has "All files access", so the shared-folder log (above) fails with "Operation not permitted".
+ * The primary channel is now RUN_COMMAND's result PendingIntent, which needs no storage at all:
+ *  - the command's log lives in Termux's own home ([HOME_RUN]/<id>/log), always writable by Termux,
+ *  - live output is fetched by small RUN_COMMAND polls ([pollScript]: `tail -c +N | head -c | base64`),
+ *  - when the command ends the wrapper prints `__PA_SIZE__ <bytes> <exit>` and the base64 of the log's last
+ *    [TAIL_BYTES] bytes to its stdout (Termux caps the result stdout at ~100 KB), so the final result needs no poll.
+ */
+object TermuxHomeRun {
+    const val HOME_RUN = "/data/data/com.termux/files/home/.pocketagent/run"
+    const val TAIL_BYTES = 48 * 1024
+    const val POLL_BYTES = 48 * 1024
+    const val SIZE_MARK = "__PA_SIZE__"
+
+    fun runDir(id: String): String { require(id.matches(Regex("[A-Za-z0-9_-]+"))) { "bad run id $id" }; return "$HOME_RUN/$id" }
+
+    fun wrap(cmd: String, runDir: String, cwd: String, env: Map<String, String> = emptyMap(), shell: String = "bash", tailBytes: Int = TAIL_BYTES): String {
+        val d = runDir.trimEnd('/')
+        val dq = ShellQuote.single(d); val log = ShellQuote.single("$d/log"); val pid = ShellQuote.single("$d/pid"); val exit = ShellQuote.single("$d/exit")
+        val parent = ShellQuote.single(d.substringBeforeLast('/'))
+        val exports = env.entries.joinToString("") { (k, v) -> require(k.matches(Regex("[A-Za-z_][A-Za-z0-9_]*"))) { "bad env name $k" }; "export $k=${ShellQuote.single(v)}\n" }
+        return buildString {
+            append("mkdir -p ").append(dq).append(" || exit 97\n")
+            // leftovers of runs whose wrapper was killed (older than a day)
+            append("find ").append(parent).append(" -mindepth 1 -maxdepth 1 -mmin +1440 -exec rm -rf {} + 2>/dev/null\n")
+            append(": > ").append(log).append('\n')
+            append("set -m\n")
+            append(exports)
+            append("ec=1\n")
+            append("if cd ").append(ShellQuote.single(cwd)).append(" 2>>").append(log).append("; then\n")
+            append("  ").append(shell).append(" -c ").append(ShellQuote.single(cmd)).append(" >> ").append(log).append(" 2>&1 < /dev/null &\n")
+            append("  echo \$! > ").append(pid).append('\n')
+            append("  wait \$!\n")
+            append("  ec=\$?\n")
+            append("fi\n")
+            append("echo \$ec > ").append(exit).append('\n')
+            append("sz=\$(wc -c < ").append(log).append(" 2>/dev/null | tr -d ' ')\n")
+            append("echo \"").append(SIZE_MARK).append(" \${sz:-0} \$ec\"\n")
+            append("tail -c ").append(tailBytes).append(' ').append(log).append(" 2>/dev/null | base64 | tr -d '\\n'\n")
+            append("echo\n")
+            append("rm -rf ").append(dq).append('\n')
+            append("exit \$ec\n")
+        }
+    }
+
+    /** One live-output poll: first line R (running: pid file exists) or N, second line base64 of the bytes after [offset]. */
+    fun pollScript(runDir: String, offset: Long, maxBytes: Int = POLL_BYTES): String {
+        val d = runDir.trimEnd('/')
+        val log = ShellQuote.single("$d/log"); val pid = ShellQuote.single("$d/pid")
+        return "if [ -f $pid ]; then echo R; else echo N; fi; tail -c +${offset + 1} $log 2>/dev/null | head -c $maxBytes | base64 | tr -d '\\n'; echo"
+    }
+
+    data class Poll(val running: Boolean, val bytes: ByteArray)
+    data class Final(val size: Long, val exitCode: Int, val tail: ByteArray)
+
+    private fun b64(s: String): ByteArray? = try { java.util.Base64.getMimeDecoder().decode(s.trim()) } catch (_: IllegalArgumentException) { null }
+
+    fun parsePoll(stdout: String): Poll? {
+        val lines = stdout.split('\n')
+        val head = lines.firstOrNull()?.trim() ?: return null
+        if (head != "R" && head != "N") return null
+        return Poll(head == "R", b64(lines.drop(1).joinToString("")) ?: return null)
+    }
+
+    fun parseFinal(stdout: String): Final? {
+        val lines = stdout.split('\n')
+        val i = lines.indexOfFirst { it.trim().startsWith(SIZE_MARK) }
+        if (i < 0) return null
+        val p = lines[i].trim().split(Regex("\\s+"))
+        val size = p.getOrNull(1)?.toLongOrNull() ?: return null
+        val ec = p.getOrNull(2)?.toIntOrNull() ?: return null
+        return Final(size, ec, b64(lines.getOrNull(i + 1).orEmpty()) ?: ByteArray(0))
+    }
+
+    /**
+     * The part of the final log tail not yet shown: [shown] bytes were already streamed, the log has [f].size bytes and
+     * [f].tail is its last bytes. Returns (number of bytes skipped in between, bytes to show).
+     */
+    fun rest(shown: Long, f: Final): Pair<Long, ByteArray> {
+        if (shown >= f.size) return 0L to ByteArray(0)
+        val tailStart = f.size - f.tail.size
+        return if (shown >= tailStart) 0L to f.tail.copyOfRange((shown - tailStart).toInt(), f.tail.size)
+        else (tailStart - shown) to f.tail
+    }
+}
+
+/** UTF-8 decoding of a byte stream that arrives in chunks (keeps an incomplete trailing sequence for the next chunk). */
+class Utf8Chunks {
+    private var carry = ByteArray(0)
+    fun feed(b: ByteArray): String {
+        if (b.isEmpty()) return ""
+        val all = if (carry.isEmpty()) b else carry + b
+        val cut = LogTailer.completeUtf8Prefix(all)
+        carry = all.copyOfRange(cut, all.size)
+        return String(all, 0, cut, StandardCharsets.UTF_8)
+    }
+    fun flush(): String = if (carry.isEmpty()) "" else String(carry, StandardCharsets.UTF_8).also { carry = ByteArray(0) }
+    fun reset() { carry = ByteArray(0) }
+}
+
+/**
  * Incremental reader of a growing log file. Each [poll] returns text appended since the last call.
  * Keeps an incomplete trailing UTF-8 sequence for the next poll; restarts from 0 if the file was truncated.
  */

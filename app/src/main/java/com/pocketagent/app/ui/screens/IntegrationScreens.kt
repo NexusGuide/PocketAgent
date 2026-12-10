@@ -119,7 +119,8 @@ private fun McpEditDialog(initial: McpServerConfig, onDismiss: () -> Unit) {
     var busy by remember { mutableStateOf(false) }
     var msg by remember { mutableStateOf<String?>(null) }
     var tryTool by remember { mutableStateOf<McpToolInfo?>(null) }
-    val exists = app.secure.mcpServers.value.any { it.id == c.id }
+    val servers by app.secure.mcpServers.collectAsStateWithLifecycle()
+    val exists = servers.any { it.id == c.id }
     AlertDialog(onDismissRequest = onDismiss, title = { Text(if (exists) c.name else stringResource(R.string.add_server)) }, text = {
         Column(Modifier.heightIn(max = 560.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             OutlinedTextField(c.name, { c = c.copy(name = it) }, label = { Text(stringResource(R.string.name)) }, singleLine = true, modifier = Modifier.fillMaxWidth())

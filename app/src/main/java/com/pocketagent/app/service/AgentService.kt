@@ -84,7 +84,8 @@ class AgentService : Service() {
                 val single = lines.singleOrNull()
                 val title = single?.first?.title?.ifBlank { getString(R.string.new_chat) } ?: getString(R.string.notif_tasks, r.size)
                 val text = if (single != null) single.second + single.third else lines.joinToString("\n") { (c, s, n) -> c.title.ifBlank { getString(R.string.new_chat) } + " — " + s + n }
-                if (canNotify(this@AgentService)) NotificationManagerCompat.from(this@AgentService).notify(ID_PROGRESS, build(title, text, single?.first?.id))
+                // POST_NOTIFICATIONS can be revoked between the check and the call → SecurityException (lint MissingPermission)
+                if (canNotify(this@AgentService)) try { NotificationManagerCompat.from(this@AgentService).notify(ID_PROGRESS, build(title, text, single?.first?.id)) } catch (_: SecurityException) {}
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -186,7 +187,7 @@ class AgentService : Service() {
                 .setAction(if (ok) NotificationActionReceiver.ACTION_APPROVE else NotificationActionReceiver.ACTION_DENY)
                 .putExtra("key", a.key).putExtra("messageId", a.messageId ?: -1L).putExtra("notifId", id),
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-            val open = PendingIntent.getActivity(c, 7, Intent(c, MainActivity::class.java).apply { a.chatId?.let { putExtra("chatId", it) } }
+            val open = PendingIntent.getActivity(c, 100_000 + id, Intent(c, MainActivity::class.java).apply { a.chatId?.let { putExtra("chatId", it) } }
                 .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
             val title = if (a.key == "change") c.getString(R.string.notif_approve_change, a.title) else c.getString(R.string.status_awaiting) + " · " + a.title
             val n = NotificationCompat.Builder(c, CH_APPROVAL).setSmallIcon(android.R.drawable.ic_dialog_alert)
@@ -203,7 +204,7 @@ class AgentService : Service() {
         fun notifyAttention(c: Context, what: String) {
             if (PocketAgentApp.instance.agent.appInForeground || !canNotify(c)) return
             ensureChannels(c)
-            val open = PendingIntent.getActivity(c, 7, Intent(c, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_IMMUTABLE)
+            val open = PendingIntent.getActivity(c, 99_999, Intent(c, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
             val n = NotificationCompat.Builder(c, CH_APPROVAL).setSmallIcon(android.R.drawable.ic_dialog_alert)
                 .setContentTitle(c.getString(R.string.status_awaiting_connection)).setContentText(what).setAutoCancel(true).setContentIntent(open).build()
             try { NotificationManagerCompat.from(c).notify(98, n) } catch (_: SecurityException) {}

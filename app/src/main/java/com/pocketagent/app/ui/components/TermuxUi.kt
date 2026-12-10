@@ -82,6 +82,7 @@ fun TermuxFixCard(issue: TermuxIssue, modifier: Modifier = Modifier, onDismiss: 
                     TermuxIssue.STORAGE -> R.string.tx_issue_storage
                     TermuxIssue.NOT_RUNNING -> R.string.tx_issue_not_running
                     TermuxIssue.NOT_BOOTSTRAPPED -> R.string.tx_issue_bootstrap
+                    TermuxIssue.ALL_FILES_ACCESS -> R.string.tx_issue_all_files
                 }), style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
                 if (onDismiss != null) IconButton(onClick = onDismiss, modifier = Modifier.size(28.dp)) { Icon(Icons.Default.Close, stringResource(R.string.close), Modifier.size(16.dp)) }
             }
@@ -91,9 +92,10 @@ fun TermuxFixCard(issue: TermuxIssue, modifier: Modifier = Modifier, onDismiss: 
                     CopyCommand(TermuxIssues.FIX_CMD)
                 }
                 TermuxIssue.STORAGE -> {
-                    Text(stringResource(R.string.tx_fix_storage_body), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                    Text(stringResource(R.string.tx_fix_storage_body2), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                     CopyCommand(TermuxIssues.STORAGE_CMD)
                 }
+                TermuxIssue.ALL_FILES_ACCESS -> Text(stringResource(R.string.tx_fix_all_files_body), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                 TermuxIssue.PERMISSION -> Text(stringResource(R.string.termux_perm_desc), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                 TermuxIssue.NOT_INSTALLED -> Text(stringResource(R.string.termux_missing), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                 TermuxIssue.NOT_RUNNING -> Text(stringResource(R.string.tx_fix_not_running_body), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
@@ -106,6 +108,10 @@ fun TermuxFixCard(issue: TermuxIssue, modifier: Modifier = Modifier, onDismiss: 
                         PillButton(stringResource(R.string.tx_app_info), { runCatching { context.startActivity(BackgroundHelper.appDetails(context.packageName).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) } }, small = true)
                     }
                     TermuxIssue.NOT_INSTALLED -> PillButton("F-Droid ↗", { openUrl(context, com.pocketagent.app.exec.TermuxCheck.FDROID_URL) }, style = PillStyle.PRIMARY, small = true)
+                    TermuxIssue.ALL_FILES_ACCESS, TermuxIssue.STORAGE -> {
+                        PillButton(stringResource(R.string.tx_open_all_files), { openTermuxAllFilesAccess(context) }, style = PillStyle.PRIMARY, small = true)
+                        PillButton(stringResource(R.string.open_termux), { context.packageManager.getLaunchIntentForPackage(TermuxRunner.PKG)?.let { runCatching { context.startActivity(it) } } }, small = true)
+                    }
                     else -> PillButton(stringResource(R.string.open_termux), { context.packageManager.getLaunchIntentForPackage(TermuxRunner.PKG)?.let { context.startActivity(it) } }, style = PillStyle.PRIMARY, small = true)
                 }
                 if (issue == TermuxIssue.ALLOW_EXTERNAL_APPS || issue == TermuxIssue.NOT_STARTED) PillButton(stringResource(R.string.test_connection), {
@@ -305,7 +311,7 @@ fun TermuxDoctorCard(onRunCheck: () -> Unit, checking: Boolean, modifier: Modifi
                             TextButton(onClick = { openTermux() }) { Text(stringResource(R.string.open_termux), fontSize = 12.sp) }
                         }
                         com.pocketagent.app.termux.TermuxDoctor.Check.BOOTSTRAP -> TextButton(onClick = { openTermux() }) { Text(stringResource(R.string.open_termux), fontSize = 12.sp) }
-                        com.pocketagent.app.termux.TermuxDoctor.Check.STORAGE -> TextButton(onClick = { clipboard.setText(androidx.compose.ui.text.AnnotatedString(TermuxIssues.STORAGE_CMD)); Toast.makeText(context, R.string.copied, Toast.LENGTH_SHORT).show(); openTermux() }) { Text(stringResource(R.string.copy), fontSize = 12.sp) }
+                        com.pocketagent.app.termux.TermuxDoctor.Check.STORAGE -> TextButton(onClick = { openTermuxAllFilesAccess(context) }) { Text(stringResource(R.string.tx_fix), fontSize = 12.sp) }
                         com.pocketagent.app.termux.TermuxDoctor.Check.BACKGROUND -> TextButton(onClick = { BackgroundHelper.openAppBattery(context, TermuxRunner.PKG, "Termux") }) { Text(stringResource(R.string.tx_fix), fontSize = 12.sp) }
                         com.pocketagent.app.termux.TermuxDoctor.Check.OVERLAY -> TextButton(onClick = { termuxInfo() }) { Text(stringResource(R.string.tx_fix), fontSize = 12.sp) }
                         else -> {}
@@ -315,6 +321,16 @@ fun TermuxDoctorCard(onRunCheck: () -> Unit, checking: Boolean, modifier: Modifi
             if (checks[com.pocketagent.app.termux.TermuxDoctor.Check.ALLOW_EXTERNAL_APPS] != true) CopyCommand(TermuxIssues.FIX_CMD)
         }
     }
+}
+
+/**
+ * v1.3.1: opens Android's "All files access" page for Termux (Settings → Apps → Termux → Permissions → Files and media →
+ * Allow management of all files); falls back to Termux's app-details page.
+ */
+fun openTermuxAllFilesAccess(context: android.content.Context) {
+    val i = if (Build.VERSION.SDK_INT >= 30) android.content.Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, android.net.Uri.parse("package:" + TermuxRunner.PKG)) else null
+    val ok = i != null && runCatching { context.startActivity(i.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) }.isSuccess
+    if (!ok) runCatching { context.startActivity(BackgroundHelper.appDetails(TermuxRunner.PKG).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) }
 }
 
 /** Whether Termux may "display over other apps" (needed to start from the background on Android 10+); null if it cannot be read. */

@@ -14,6 +14,11 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.ui.unit.sp
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody.Companion.asRequestBody
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -60,19 +65,75 @@ fun rememberVoiceInput(onText: (String) -> Unit): VoiceInput {
     val context = LocalContext.current
     val settings by PocketAgentApp.instance.settings.state.collectAsStateWithLifecycle()
     val tag = VoiceLang.tag(settings.voiceLanguage, settings.language, Locale.getDefault().language)
+    val detect = settings.voiceLanguage == "auto"
     val state = remember { VoiceInput() }
     val emit by rememberUpdatedState(onText)
     val holder = remember { RecognizerHolder() }
+    val scope = rememberCoroutineScope()
+    val allProviders by PocketAgentApp.instance.secure.providers.collectAsStateWithLifecycle()
+    val cloudProvider = if (settings.voiceCloud) allProviders.firstOrNull { VoiceLang.cloudModel(it.type.name) != null && it.apiKey.isNotBlank() } else null
 
     fun finish() {
         state.listening = false; state.level = 0f
         holder.recognizer?.let { r -> holder.recognizer = null; runCatching { r.destroy() } }
+        holder.cloud?.let { c -> holder.cloud = null; c.levelJob?.cancel(); runCatching { c.rec.stop() }; runCatching { c.rec.release() }; c.file.delete() }
     }
 
-    fun begin() {
+    /** v1.3.1: Google's recognizer when installed (some ROMs default to one that only does English), else the system default. */
+    fun createRecognizer(): SpeechRecognizer? {
+        val services = runCatching {
+            context.packageManager.queryIntentServices(Intent(android.speech.RecognitionService.SERVICE_INTERFACE), 0)
+                .mapNotNull { it.serviceInfo?.let { si -> si.packageName to si.name } }
+        }.getOrDefault(emptyList())
+        VoiceLang.pickService(services)?.let { (pkg, cls) ->
+            runCatching { SpeechRecognizer.createSpeechRecognizer(context, android.content.ComponentName(pkg, cls)) }.getOrNull()?.let { return it }
+        }
+        return runCatching { SpeechRecognizer.createSpeechRecognizer(context) }.getOrNull()
+    }
+
+    /** v1.3.1 cloud transcription: record AAC to the cache, then Whisper (auto language detection) on stop. */
+    fun beginCloud(p: com.pocketagent.app.llm.ProviderConfig) {
+        finish()
+        val file = java.io.File(context.cacheDir, "voice-${System.currentTimeMillis()}.m4a")
+        val rec = try {
+            (if (android.os.Build.VERSION.SDK_INT >= 31) android.media.MediaRecorder(context) else @Suppress("DEPRECATION") android.media.MediaRecorder()).apply {
+                setAudioSource(android.media.MediaRecorder.AudioSource.MIC)
+                setOutputFormat(android.media.MediaRecorder.OutputFormat.MPEG_4)
+                setAudioEncoder(android.media.MediaRecorder.AudioEncoder.AAC)
+                setAudioSamplingRate(16_000); setAudioEncodingBitRate(64_000)
+                setOutputFile(file.path)
+                prepare(); start()
+            }
+        } catch (e: Exception) { file.delete(); Toast.makeText(context, e.message ?: context.getString(R.string.voice_unavailable), Toast.LENGTH_LONG).show(); return }
+        val c = CloudRec(file, rec, p)
+        c.levelJob = scope.launch { while (true) { kotlinx.coroutines.delay(120); state.level = (runCatching { rec.maxAmplitude }.getOrDefault(0) / 12_000f).coerceIn(0f, 1f) } }
+        holder.cloud = c
+        state.listening = true
+    }
+
+    fun stopCloud(c: CloudRec) {
+        holder.cloud = null; c.levelJob?.cancel()
+        state.listening = false; state.level = 0f
+        val ok = runCatching { c.rec.stop() }.isSuccess
+        runCatching { c.rec.release() }
+        if (!ok) { c.file.delete(); showVoiceError(context, 7); return }
+        val prefix = holder.prefix
+        Toast.makeText(context, R.string.voice_transcribing, Toast.LENGTH_SHORT).show()
+        scope.launch {
+            try {
+                val text = VoiceCloud.transcribe(c.provider, c.file)
+                if (text.isBlank()) showVoiceError(context, 7) else emit(VoiceLang.compose(prefix, text))
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e
+            } catch (e: Exception) { Toast.makeText(context, context.getString(R.string.voice_cloud_failed, e.message ?: ""), Toast.LENGTH_LONG).show()
+            } finally { c.file.delete() }
+        }
+    }
+
+    fun begin(withDetection: Boolean = detect) {
+        if (cloudProvider != null) { beginCloud(cloudProvider); return }
         if (!SpeechRecognizer.isRecognitionAvailable(context)) { Toast.makeText(context, R.string.voice_unavailable, Toast.LENGTH_LONG).show(); return }
         finish()
-        val r = runCatching { SpeechRecognizer.createSpeechRecognizer(context) }.getOrNull()
+        val r = createRecognizer()
             ?: run { Toast.makeText(context, R.string.voice_unavailable, Toast.LENGTH_LONG).show(); return }
         holder.recognizer = r
         val prefix = holder.prefix
@@ -86,6 +147,8 @@ fun rememberVoiceInput(onText: (String) -> Unit): VoiceInput {
             override fun onError(error: Int) {
                 if (holder.recognizer !== r) return
                 finish()
+                // language detection not supported by this recognizer → retry once with the fixed language only
+                if (withDetection && VoiceLang.errorKind(error) == VoiceLang.ErrorKind.LANGUAGE) { begin(withDetection = false); return }
                 showVoiceError(context, error)
             }
             override fun onResults(results: Bundle?) {
@@ -100,12 +163,15 @@ fun rememberVoiceInput(onText: (String) -> Unit): VoiceInput {
             override fun onEvent(eventType: Int, params: Bundle?) {}
         })
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
-            .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            .putExtra(RecognizerIntent.EXTRA_LANGUAGE, tag)
-            .putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, tag)
-            .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-            .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-            .putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
+        VoiceLang.extras(tag, android.os.Build.VERSION.SDK_INT, context.packageName, withDetection).forEach { (k, v) ->
+            when (v) {
+                is String -> intent.putExtra(k, v)
+                is Boolean -> intent.putExtra(k, v)
+                is Int -> intent.putExtra(k, v)
+                is Array<*> -> intent.putExtra(k, v.map { it.toString() }.toTypedArray())
+                is ArrayList<*> -> intent.putStringArrayListExtra(k, ArrayList(v.map { it.toString() }))
+            }
+        }
         state.listening = true
         try { r.startListening(intent) } catch (e: Exception) { finish(); Toast.makeText(context, e.message ?: context.getString(R.string.voice_unavailable), Toast.LENGTH_LONG).show() }
     }
@@ -115,7 +181,9 @@ fun rememberVoiceInput(onText: (String) -> Unit): VoiceInput {
     }
 
     state.onToggle = { current ->
-        if (state.listening) {
+        val cloud = holder.cloud
+        if (cloud != null) stopCloud(cloud)
+        else if (state.listening) {
             // stop: the recognizer delivers the final result (onResults) or an error, both of which finish()
             val r = holder.recognizer
             if (r == null) finish()
@@ -135,7 +203,29 @@ fun rememberVoiceInput(onText: (String) -> Unit): VoiceInput {
     return state
 }
 
-private class RecognizerHolder { var recognizer: SpeechRecognizer? = null; var prefix: String = "" }
+private class RecognizerHolder { var recognizer: SpeechRecognizer? = null; var prefix: String = ""; var cloud: CloudRec? = null }
+
+private class CloudRec(val file: java.io.File, val rec: android.media.MediaRecorder, val provider: com.pocketagent.app.llm.ProviderConfig) { var levelJob: kotlinx.coroutines.Job? = null }
+
+/** v1.3.1: Whisper transcription through the OpenAI-compatible /audio/transcriptions endpoint (OpenAI, Groq); no language → auto-detect. */
+object VoiceCloud {
+    suspend fun transcribe(p: com.pocketagent.app.llm.ProviderConfig, file: java.io.File): String {
+        val model = VoiceLang.cloudModel(p.type.name) ?: error("no transcription model for ${p.type.label}")
+        val base = p.baseUrl.ifBlank { p.type.defaultBaseUrl }.trimEnd('/')
+        val body = okhttp3.MultipartBody.Builder().setType(okhttp3.MultipartBody.FORM)
+            .addFormDataPart("model", model)
+            .addFormDataPart("response_format", "json")
+            .addFormDataPart("file", file.name, file.asRequestBody("audio/mp4".toMediaType()))
+            .build()
+        val req = okhttp3.Request.Builder().url("$base/audio/transcriptions").header("Authorization", "Bearer " + p.apiKey).post(body).build()
+        return com.pocketagent.app.llm.Http.execute(req) { r ->
+            val text = r.body?.string().orEmpty()
+            if (!r.isSuccessful) throw com.pocketagent.app.llm.LlmException("HTTP ${r.code}: ${text.take(200)}", r.code)
+            (com.pocketagent.app.data.AppJson.parseToJsonElement(text) as? kotlinx.serialization.json.JsonObject)?.get("text")
+                ?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.content }.orEmpty().trim()
+        }
+    }
+}
 
 private fun showVoiceError(context: Context, code: Int) {
     val msg = when (VoiceLang.errorKind(code)) {
@@ -150,11 +240,23 @@ private fun showVoiceError(context: Context, code: Int) {
 }
 
 /** Composer mic: outline mic when idle; while recording a pulsing red disc with a stop square (tap to stop). */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun VoiceMicButton(voice: VoiceInput, currentText: () -> String) {
     if (!voice.listening) {
-        Box(Modifier.size(36.dp).clip(CircleShape).clickable { voice.toggle(currentText()) }, contentAlignment = Alignment.Center) {
+        val context = LocalContext.current
+        val app = PocketAgentApp.instance
+        val st by app.settings.state.collectAsStateWithLifecycle()
+        val tag = VoiceLang.tag(st.voiceLanguage, st.language, Locale.getDefault().language)
+        // v1.3.1: long-press switches the dictation language فا ↔ EN (saved); a small badge shows the current one
+        Box(Modifier.size(36.dp).clip(CircleShape).combinedClickable(onClick = { voice.toggle(currentText()) }, onLongClick = {
+            val next = VoiceLang.toggled(tag)
+            app.settings.update { it.copy(voiceLanguage = next) }
+            Toast.makeText(context, context.getString(R.string.voice_lang_now, if (next == "fa") "فارسی" else "English"), Toast.LENGTH_SHORT).show()
+        }), contentAlignment = Alignment.Center) {
             Icon(painterResource(R.drawable.ic_line_mic), stringResource(R.string.voice_input), Modifier.size(19.dp), tint = MaterialTheme.colorScheme.onSurface)
+            androidx.compose.material3.Text(if (tag == VoiceLang.FA) "فا" else "EN", fontSize = 7.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.align(Alignment.BottomEnd))
         }
         return
     }

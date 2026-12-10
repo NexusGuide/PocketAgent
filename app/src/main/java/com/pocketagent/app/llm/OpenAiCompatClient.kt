@@ -147,6 +147,8 @@ class OpenAiCompatClient(private val p: ProviderConfig) : LlmClient {
         return Http.execute(request) { resp ->
             if (!resp.isSuccessful) throw Http.httpError(resp)
             val obj = AppJson.parseToJsonElement(resp.body!!.string())
+            // v1.3.1: OpenRouter-style supported_parameters → which models take reasoning (cached with the model list)
+            EffortMap.parseCaps(obj).takeIf { it.isNotEmpty() }?.let { EffortMemory.setCaps(p, it) }
             val arr = (obj as? JsonObject)?.get("data") as? JsonArray ?: (obj as? JsonObject)?.get("models") as? JsonArray ?: (obj as? JsonArray) ?: JsonArray(emptyList())
             arr.mapNotNull { el ->
                 val o = el as? JsonObject ?: return@mapNotNull null

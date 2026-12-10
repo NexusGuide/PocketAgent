@@ -157,7 +157,7 @@ class AttachmentsTest {
         assertEquals("fa-IR", VoiceLang.tag("auto", "fa", "en"))
         assertEquals("en-US", VoiceLang.tag("auto", "en", "fa"))
         assertEquals("fa-IR", VoiceLang.tag("auto", "system", "fa"))
-        assertEquals("en-US", VoiceLang.tag("auto", "system", "de"))
+        assertEquals("fa-IR", VoiceLang.tag("auto", "system", "de"))   // v1.3.1: Persian-first
         assertEquals("fa-IR", VoiceLang.tag("bogus", "fa", "en"))                     // unknown value behaves like auto
     }
 

@@ -104,4 +104,20 @@ class MigrationTest {
         assertEquals(describe(create(5)), describe(db))
         assertEquals(5, Json.parseToJsonElement(File(schemaDir, "5.json").readText()).jsonObject["database"]!!.jsonObject["version"]!!.jsonPrimitive.int)
     }
+
+    @Test fun migration1to2MatchesSchema2AndKeepsChats() {
+        val old = create(1)
+        old.createStatement().use { it.execute("INSERT INTO chats (projectName, title, mode, inputTokens, outputTokens, createdAt, updatedAt) VALUES ('demo', 'سلام', 'agent', 0, 0, 1, 2)") }
+        old.createStatement().use { st -> AppDatabase.MIGRATION_1_2_SQL.forEach { st.execute(it) } }
+        assertEquals(describe(create(2)), describe(old))
+        old.createStatement().use { st -> st.executeQuery("SELECT title, background FROM chats").use { rs ->
+            assertTrue(rs.next()); assertEquals("سلام", rs.getString(1)); assertEquals(0, rs.getInt(2))
+        } }
+    }
+
+    @Test fun fullChain1to5() {
+        val db = create(1)
+        db.createStatement().use { st -> (AppDatabase.MIGRATION_1_2_SQL + AppDatabase.MIGRATION_2_3_SQL + AppDatabase.MIGRATION_3_4_SQL + AppDatabase.MIGRATION_4_5_SQL).forEach { st.execute(it) } }
+        assertEquals(describe(create(5)), describe(db))
+    }
 }

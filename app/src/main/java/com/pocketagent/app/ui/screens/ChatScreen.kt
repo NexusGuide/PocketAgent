@@ -60,8 +60,8 @@ import kotlinx.serialization.builtins.ListSerializer
 import java.io.File
 
 fun fmtTokens(n: Long): String = when {
-    n >= 1_000_000 -> String.format("%.1fM", n / 1_000_000.0)
-    n >= 1000 -> String.format("%.1fk", n / 1000.0)
+    n >= 1_000_000 -> String.format(java.util.Locale.US, "%.1fM", n / 1_000_000.0)
+    n >= 1000 -> String.format(java.util.Locale.US, "%.1fk", n / 1000.0)
     else -> n.toString()
 }
 
@@ -733,8 +733,12 @@ fun ModelPickerDialog(currentProvider: String?, currentModel: String, onDismiss:
                     }
                 }
                 if (onPickEffort != null) {
-                    val levels = p?.let { com.pocketagent.app.llm.EffortMap.levels(it, model.trim()) } ?: emptySet()
-                    EffortSection(effort, levels) { effort = it }
+                    // v1.3.1: follows the model currently in the Model field (typed or picked); capsTick re-reads after "Try anyway"
+                    var capsTick by remember { mutableIntStateOf(0) }
+                    val m = model.trim()
+                    val support = remember(p, m, capsTick) { p?.let { com.pocketagent.app.llm.EffortMap.support(it, m) } ?: com.pocketagent.app.llm.EffortSupport.UNSUPPORTED }
+                    val canTry = p != null && m.isNotEmpty() && p.type != com.pocketagent.app.llm.ProviderType.DEEPSEEK
+                    EffortSection(effort, support, onTryAnyway = if (canTry) ({ com.pocketagent.app.llm.EffortMemory.tryAnyway(p!!, m); capsTick++ }) else null) { effort = it }
                 }
             }
         },
@@ -755,13 +759,23 @@ fun effortLabel(e: com.pocketagent.app.llm.Effort): String = stringResource(when
 
 /** v1.3: "Effort" section of the model picker (like claude.ai): Low / Medium (Recommended) / High / Extra / Max (5× or more usage). */
 @Composable
-fun EffortSection(selected: com.pocketagent.app.llm.Effort, enabled: Set<com.pocketagent.app.llm.Effort>, onSelect: (com.pocketagent.app.llm.Effort) -> Unit) {
+fun EffortSection(selected: com.pocketagent.app.llm.Effort, support: com.pocketagent.app.llm.EffortSupport, onTryAnyway: (() -> Unit)? = null,
+                  onSelect: (com.pocketagent.app.llm.Effort) -> Unit) {
+    val enabled = if (support == com.pocketagent.app.llm.EffortSupport.UNSUPPORTED) emptySet() else com.pocketagent.app.llm.Effort.values().toSet()
     Spacer(Modifier.height(12.dp))
     HorizontalDivider()
     Spacer(Modifier.height(10.dp))
     Text(stringResource(R.string.effort_title), style = MaterialTheme.typography.labelLarge)
-    if (enabled.isEmpty()) Text(stringResource(R.string.effort_unsupported), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.padding(top = 2.dp))
+    when (support) {
+        com.pocketagent.app.llm.EffortSupport.UNKNOWN -> Text(stringResource(R.string.effort_maybe_ignored), style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 2.dp))
+        com.pocketagent.app.llm.EffortSupport.UNSUPPORTED -> Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(stringResource(R.string.effort_unsupported), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f).padding(top = 2.dp))
+            if (onTryAnyway != null) TextButton(onClick = onTryAnyway) { Text(stringResource(R.string.effort_try_anyway), fontSize = 12.sp) }
+        }
+        else -> {}
+    }
     Spacer(Modifier.height(4.dp))
     com.pocketagent.app.llm.Effort.values().forEach { e ->
         val on = e in enabled
