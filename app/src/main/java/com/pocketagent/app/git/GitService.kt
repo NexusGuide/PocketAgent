@@ -122,6 +122,30 @@ object GitService {
         if (!isRepo(dir)) null else Git.open(dir).use { it.repository.config.getString("remote", "origin", "url") }
     }
 
+    /** Repository-local user.name / user.email (null when not set in .git/config). */
+    suspend fun repoIdentity(dir: File): Pair<String, String>? = withContext(Dispatchers.IO) {
+        if (!isRepo(dir)) null else Git.open(dir).use { g ->
+            val c = g.repository.config
+            val n = c.getString("user", null, "name")?.ifBlank { null }; val e = c.getString("user", null, "email")?.ifBlank { null }
+            if (n != null && e != null) n to e else null
+        }
+    }
+
+    /** Writes user.name / user.email into the repository's own .git/config. */
+    suspend fun setRepoIdentity(dir: File, name: String, email: String) = withContext(Dispatchers.IO) {
+        Git.open(dir).use { g -> val c = g.repository.config; c.setString("user", null, "name", name); c.setString("user", null, "email", email); c.save() }
+    }
+
+    /** Sets (or replaces) the origin remote URL with the default fetch refspec. */
+    suspend fun setOrigin(dir: File, url: String) = withContext(Dispatchers.IO) {
+        Git.open(dir).use { g ->
+            val c = g.repository.config
+            c.setString("remote", "origin", "url", url)
+            if (c.getStringList("remote", "origin", "fetch").isEmpty()) c.setString("remote", "origin", "fetch", "+refs/heads/*:refs/remotes/origin/*")
+            c.save()
+        }
+    }
+
     /** Parses owner/repo from a GitHub remote URL. */
     fun parseGithub(url: String?): Pair<String, String>? {
         if (url == null) return null

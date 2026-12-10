@@ -418,7 +418,7 @@ private fun CodeHome(nav: NavController) {
     if (showCreate) NewProjectDialog(nav) { showCreate = false }
     toDelete?.let { n ->
         ConfirmDialog(stringResource(R.string.delete_project), stringResource(R.string.delete_project_msg, n), stringResource(R.string.delete), onConfirm = {
-            scope.launch { app.db.chatDao().deleteChatsFor(n); app.projects.delete(n) }
+            scope.launch { app.db.chatDao().deleteChatsFor(n); app.db.chatDao().deleteProjectSettings(n); app.projects.delete(n) }
             toDelete = null
         }, onDismiss = { toDelete = null })
     }

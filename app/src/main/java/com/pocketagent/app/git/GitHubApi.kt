@@ -9,10 +9,10 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 
 data class GhRepo(val fullName: String, val name: String, val owner: String, val cloneUrl: String, val private: Boolean, val description: String?, val defaultBranch: String)
+data class GhUser(val id: Long, val login: String, val name: String?, val email: String?)
 data class GhIssue(val number: Int, val title: String, val state: String, val body: String?, val user: String, val isPr: Boolean, val url: String)
 
-class GitHubApi(private val token: String) {
-    private val base = "https://api.github.com"
+class GitHubApi(private val token: String, private val base: String = "https://api.github.com") {
 
     private fun req(path: String) = Request.Builder().url(base + path)
         .header("Authorization", "Bearer $token")
@@ -34,9 +34,13 @@ class GitHubApi(private val token: String) {
 
     private fun JsonObject.s(k: String) = (this[k] as? JsonPrimitive)?.contentOrNull
 
-    suspend fun user(): Pair<String, String?> {
+    suspend fun user(): Pair<String, String?> = userInfo().let { it.login to it.name }
+
+    /** /user: id, login, display name and the public email (null when the user keeps it private). */
+    suspend fun userInfo(): GhUser {
         val o = get("/user").jsonObject
-        return o.s("login")!! to o.s("name")
+        return GhUser(o["id"]?.jsonPrimitive?.longOrNull ?: 0, o.s("login") ?: throw LlmException("GitHub: no login in /user"),
+            o.s("name")?.ifBlank { null }, o.s("email")?.ifBlank { null })
     }
 
     suspend fun repos(): List<GhRepo> = get("/user/repos?per_page=100&sort=updated&affiliation=owner,collaborator,organization_member").jsonArray.map {

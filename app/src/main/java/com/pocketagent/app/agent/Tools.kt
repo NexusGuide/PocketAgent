@@ -1,6 +1,7 @@
 package com.pocketagent.app.agent
 
 import com.pocketagent.app.data.AppJson
+import com.pocketagent.app.git.GitHubAccount
 import com.pocketagent.app.git.GitHubApi
 import com.pocketagent.app.git.GitService
 import com.pocketagent.app.llm.Http
@@ -31,7 +32,7 @@ object ToolSpecs {
     private fun JsonObjectBuilder.bool(name: String, desc: String) = putJsonObject(name) { put("type", "boolean"); put("description", desc) }
     private fun JsonObjectBuilder.int(name: String, desc: String) = putJsonObject(name) { put("type", "integer"); put("description", desc) }
 
-    val READ_ONLY = setOf("list_dir", "read_file", "search_code", "fetch_url", "git_status", "git_diff", "github_list_issues", "github_read_issue",
+    val READ_ONLY = setOf("request_connection", "list_dir", "read_file", "search_code", "fetch_url", "git_status", "git_diff", "github_list_issues", "github_read_issue",
         "codebase_search", "memory_read", "load_skill", "spawn_subagent")
     val FILE_WRITE = setOf("write_file", "edit_file", "delete_file")
 
@@ -50,12 +51,16 @@ object ToolSpecs {
             schema(listOf("pattern")) { str("pattern", "Regular expression (Java syntax)"); str("path", "Sub-directory to search. Default '.'"); str("file_glob", "Optional filename glob like *.kt"); bool("literal", "Treat pattern as literal text"); bool("ignore_case", "Case-insensitive") }),
         ToolSpec("fetch_url", "HTTP GET a URL and return its text content (HTML is converted to plain text).",
             schema(listOf("url")) { str("url", "http(s) URL") }),
+        ToolSpec("request_connection", "Ask the user to connect an account or save an API key/token. Shows a secure card in the chat where the user types the secret (you never see it), the app saves it encrypted and tests it, and you get the verification result (e.g. GitHub login). Use it whenever a task needs a key/token/login that is missing or rejected. NEVER ask the user to paste a key or token into the chat. kind: openai | anthropic | gemini | openrouter | deepseek | groq (AI provider API key), github (GitHub account: browser sign-in or token), mcp (auth token of the MCP server named in name), secret (a named secret for http_request {{secret:NAME}}; name required).",
+            schema(listOf("kind", "reason")) { str("kind", "openai | anthropic | gemini | openrouter | deepseek | groq | github | mcp | secret"); str("name", "For secret: the secret name (e.g. STRIPE_KEY). For mcp: the server name"); str("reason", "One short sentence shown to the user: why it is needed") }),
+        ToolSpec("git_setup", "Prepare the project for GitHub after an account is connected: sets the repository's git user.name/user.email from the project's GitHub account (noreply email when the email is private) and, if given, sets the 'origin' remote. init=true creates the repository first if needed.",
+            schema(listOf()) { str("remote_url", "Optional https://github.com/OWNER/REPO.git to set as origin (https only)"); bool("init", "git init first when the project is not a repository") }),
         ToolSpec("git_status", "Show git status of the project.", schema(listOf()) {}),
         ToolSpec("git_diff", "Show unified git diff of working tree changes (or staged).",
             schema(listOf()) { str("path", "Optional path filter"); bool("staged", "Show staged changes instead") }),
         ToolSpec("git_commit", "Stage all changes and create a commit.",
             schema(listOf("message")) { str("message", "Commit message") }),
-        ToolSpec("git_push", "Push the current branch (or given branch) to origin. Requires user confirmation.",
+        ToolSpec("git_push", "Push the current branch (or given branch) to origin with the project's GitHub account. Always requires the user's approval.",
             schema(listOf()) { str("branch", "Branch to push (default current)") }),
         ToolSpec("github_list_issues", "List issues of the project's GitHub repository (origin remote).",
             schema(listOf()) { str("state", "open | closed | all (default open)") }),
@@ -90,10 +95,12 @@ object ToolSpecs {
     fun forMode(mode: AgentMode) = if (mode == AgentMode.AGENT) all else all.filter { it.name in READ_ONLY }
 }
 
+const val NOT_CONNECTED = "GitHub is not connected for this project. Call request_connection with kind=github so the user can sign in, then retry."
+
 class ToolExecutor(
     private val root: File,
-    private val githubToken: () -> String?,
-    private val gitAuthor: () -> Pair<String, String>,
+    private val githubAccount: suspend () -> GitHubAccount?,
+    private val gitAuthor: suspend () -> Pair<String, String>,
     private val confirm: suspend (title: String, message: String) -> Boolean,
     private val ext: ExtraTools? = null,
 ) {
@@ -115,7 +122,7 @@ class ToolExecutor(
     private fun clip(s: String) = if (s.length > maxOut) s.take(maxOut) + "\n...[truncated ${s.length - maxOut} chars]" else s
 
     private suspend fun ghRepo(): Pair<GitHubApi, Pair<String, String>> {
-        val t = githubToken() ?: throw IllegalStateException("GitHub is not connected. Ask the user to add a token in the GitHub screen.")
+        val t = githubAccount()?.token ?: throw IllegalStateException(NOT_CONNECTED)
         val or = GitService.parseGithub(GitService.originUrl(root)) ?: throw IllegalStateException("Project has no GitHub 'origin' remote.")
         return GitHubApi(t) to or
     }
@@ -161,11 +168,32 @@ class ToolExecutor(
                     val (n, e) = gitAuthor()
                     ToolOutcome("Committed: " + GitService.commit(root, a.s("message") ?: "Update", n, e))
                 }
+                "git_setup" -> {
+                    if (!GitService.isRepo(root)) {
+                        if (!a.b("init")) return@withContext ToolOutcome("Project is not a git repository. Call git_setup with init=true to create one.", true)
+                        GitService.init(root)
+                    }
+                    val acc = githubAccount() ?: return@withContext ToolOutcome(NOT_CONNECTED, true)
+                    val (n, e) = acc.identity()
+                    GitService.setRepoIdentity(root, n, e)
+                    val remote = a.s("remote_url")?.trim()?.ifBlank { null }
+                    if (remote != null) {
+                        if (!Regex("^https://[^\\s]+$").matches(remote)) return@withContext ToolOutcome("remote_url must be an https:// URL (SSH remotes are not supported)", true)
+                        GitService.setOrigin(root, remote)
+                    }
+                    val origin = GitService.originUrl(root)
+                    ToolOutcome("Git identity for this repository: $n <$e> (GitHub @${acc.login}).\n" +
+                        (origin?.let { "origin: $it" } ?: "No 'origin' remote yet: call git_setup with remote_url, or ask the user which repository to use.") +
+                        "\nCommit with git_commit; git_push asks the user for approval.")
+                }
                 "git_push" -> {
                     requireRepo()
                     val branch = a.s("branch") ?: GitService.currentBranch(root)
-                    if (!confirm("git push", "Push branch '$branch' to origin?")) return@withContext ToolOutcome("User declined the push.", true)
-                    ToolOutcome(GitService.push(root, githubToken(), branch))
+                    val acc = githubAccount()
+                    val origin = GitService.originUrl(root) ?: return@withContext ToolOutcome("No 'origin' remote. Use git_setup with remote_url first.", true)
+                    if (acc == null && GitService.parseGithub(origin) != null) return@withContext ToolOutcome(NOT_CONNECTED, true)
+                    if (!confirm("git push", "Push branch '$branch' to\n$origin" + (acc?.let { "\nas @${it.login}" } ?: "") + " ?")) return@withContext ToolOutcome("User declined the push.", true)
+                    ToolOutcome(GitService.push(root, acc?.token, branch))
                 }
                 "github_list_issues" -> {
                     val (api, or) = ghRepo()
@@ -193,7 +221,7 @@ class ToolExecutor(
                     if (head == base) return@withContext ToolOutcome("Head branch equals base ($base). Create a feature branch first with github_create_branch.", true)
                     val ok = confirm("Pull Request", "Push '$head' and open PR into '$base' on ${or.first}/${or.second}?\n\n$title")
                     if (!ok) return@withContext ToolOutcome("User declined push / PR creation.", true)
-                    val pushRes = GitService.push(root, githubToken(), head)
+                    val pushRes = GitService.push(root, githubAccount()?.token, head)
                     val pr = api.createPr(or.first, or.second, title, a.s("body") ?: "", head, base)
                     ToolOutcome("Pushed: $pushRes\nPull request created: $pr")
                 }

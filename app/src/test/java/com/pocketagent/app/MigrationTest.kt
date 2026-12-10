@@ -66,4 +66,24 @@ class MigrationTest {
         assertEquals("0", pinned["defaultValue"]!!.jsonPrimitive.content)
         assertEquals(3, Json.parseToJsonElement(json).jsonObject["database"]!!.jsonObject["version"]!!.jsonPrimitive.int)
     }
+
+    @Test fun migration3to4MatchesSchema4AndKeepsData() {
+        assertTrue("exported schema 4.json missing in $schemaDir", File(schemaDir, "4.json").exists())
+        val old = create(3)
+        old.createStatement().use { it.execute("INSERT INTO chats (projectName, title, mode, inputTokens, outputTokens, createdAt, updatedAt, pinned) VALUES ('demo', 'سلام', 'agent', 0, 0, 1, 2, 1)") }
+        old.createStatement().use { st -> AppDatabase.MIGRATION_3_4_SQL.forEach { st.execute(it) } }
+        assertEquals(describe(create(4)), describe(old))
+        old.createStatement().use { st ->
+            st.executeQuery("SELECT title, pinned FROM chats").use { rs -> assertTrue(rs.next()); assertEquals("سلام", rs.getString(1)); assertEquals(1, rs.getInt(2)) }
+            st.execute("INSERT INTO project_settings (projectName, githubAccount) VALUES ('demo', 'octocat')")
+            st.executeQuery("SELECT githubAccount FROM project_settings WHERE projectName = 'demo'").use { rs -> assertTrue(rs.next()); assertEquals("octocat", rs.getString(1)) }
+        }
+    }
+
+    @Test fun fullChain2to4() {
+        val db = create(2)
+        db.createStatement().use { st -> (AppDatabase.MIGRATION_2_3_SQL + AppDatabase.MIGRATION_3_4_SQL).forEach { st.execute(it) } }
+        assertEquals(describe(create(4)), describe(db))
+        assertEquals(4, Json.parseToJsonElement(File(schemaDir, "4.json").readText()).jsonObject["database"]!!.jsonObject["version"]!!.jsonPrimitive.int)
+    }
 }
