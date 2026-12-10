@@ -78,6 +78,7 @@ class AgentManager(
     private val pendingConnections = java.util.concurrent.ConcurrentHashMap<Long, CompletableDeferred<String>>()
     private val callsSer = ListSerializer(ToolCall.serializer())
     private val attSer = ListSerializer(Attachment.serializer())
+    private val fileLocks = java.util.concurrent.ConcurrentHashMap<Long, FileLockTable>()
     private val subSemaphore = Semaphore(3)
     private val queueMutex = Mutex()
 
@@ -618,13 +619,68 @@ class AgentManager(
         start(chatId, keepTask = true) { compact(chatId, force = true) }
     }
 
-    suspend fun restoreCheckpoint(messageId: Long): Int {
+    /**
+     * Restores the project files to their state before [messageId]. v1.2: with [rewindChat] the conversation is also cut
+     * back to that point (that message and everything after it are removed) and its text is returned so the UI can put it
+     * back in the composer for editing.
+     */
+    suspend fun restoreCheckpoint(messageId: Long, rewindChat: Boolean = false): Pair<Int, String?> {
         val m = dao.message(messageId) ?: error("message not found")
         val chat = dao.chat(m.chatId) ?: error("chat not found")
         check(!isRunning(chat.id)) { "Stop the agent first" }
         val n = withContext(Dispatchers.IO) { checkpoints.restore(projects.dir(chat.projectName), chat.id, messageId) }
+        if (rewindChat) {
+            dao.deleteMessagesAfter(chat.id, messageId - 1)
+            dao.uncompactAll(chat.id)
+            dao.updateChat(chat.copy(summary = null, updatedAt = System.currentTimeMillis()))
+            dao.insertMessage(MessageEntity(chatId = chat.id, role = "system", content = "⏪ checkpoint restored ($n files) — chat rewound to before: “${m.content.take(60)}”"))
+            return n to m.content
+        }
         dao.insertMessage(MessageEntity(chatId = chat.id, role = "system", content = "⏪ checkpoint restored ($n files) — project is back to its state before: “${m.content.take(60)}”"))
-        return n
+        return n to null
+    }
+
+    // ------------------------------------------------------------------ problems (diagnostics) & debugging
+
+    /** Parsed diagnostics per project (editor squiggles + Problems panel). */
+    val problems = MutableStateFlow<Map<String, List<com.pocketagent.app.util.Diagnostic>>>(emptyMap())
+    val problemsRunning = MutableStateFlow<Set<String>>(emptySet())
+
+    /** Runs the project's diagnostics command and parses its output into problems. Returns the command's result text. */
+    suspend fun runDiagnostics(project: String): String {
+        val cmd = diagnosticsCommand(project) ?: return "No diagnostics command"
+        problemsRunning.update { it + project }
+        try {
+            val r = runInProject(project, cmd, ".", null, "diagnostics")
+            val list = com.pocketagent.app.util.DiagnosticsParser.parse(r.stdout + "\n" + r.stderr, projects.dir(project).absolutePath)
+            problems.update { it + (project to list) }
+            return r.render(4000)
+        } finally { problemsRunning.update { it - project } }
+    }
+
+    fun setProblems(project: String, list: List<com.pocketagent.app.util.Diagnostic>) = problems.update { it + (project to list) }
+
+    /** "Fix with agent": a new Agent chat with the problems (and optional extra output); returns its id. */
+    suspend fun fixWithAgent(project: String, list: List<com.pocketagent.app.util.Diagnostic>, extra: String? = null, fa: Boolean = false): Long {
+        val p = secure.provider(settings.state.value.chatProvider.ifBlank { null }) ?: secure.providers.value.firstOrNull()
+        val id = dao.insertChat(ChatEntity(projectName = project, title = if (fa) "🩺 رفع خطاها" else "🩺 Fix problems", providerId = p?.id,
+            model = settings.state.value.chatModel.ifBlank { null } ?: p?.model, mode = "agent"))
+        val prompt = buildString {
+            append(if (fa) "این خطاها را در پروژه برطرف کن:\n\n" else "Fix these problems in the project:\n\n")
+            list.take(60).forEach { d -> append("- ${d.path}:${d.line}${d.column?.let { ":$it" } ?: ""} [${d.severity.name.lowercase()}] ${d.message}\n") }
+            if (!extra.isNullOrBlank()) append("\n```\n").append(extra.takeLast(8000)).append("\n```\n")
+            append(if (fa) "\nفایل‌ها را بخوان، کمترین تغییر لازم را بده و اگر دستور بررسی خطا هست دوباره اجرایش کن." else "\nRead the files, make the smallest correct fix, and re-run the diagnostics if available.")
+        }
+        send(id, prompt)
+        return id
+    }
+
+    /** Run a file for agent-assisted debugging: returns the result and the stack frames found in its output. */
+    suspend fun runForDebug(project: String, relPath: String): Pair<com.pocketagent.app.termux.CmdResult, List<com.pocketagent.app.util.StackFrame>> {
+        val cmd = com.pocketagent.app.util.StackTraces.runCommand(relPath) ?: throw IllegalArgumentException("Don't know how to run ${relPath.substringAfterLast('.')} files")
+        val r = runInProject(project, cmd, ".", null, "debug")
+        val frames = com.pocketagent.app.util.StackTraces.parse(r.stdout + "\n" + r.stderr, projects.dir(project).absolutePath)
+        return r to frames
     }
 
     // ------------------------------------------------------------------ LLM helpers
@@ -636,6 +692,25 @@ class AgentManager(
     }
 
     /** Single-shot completion without tools (inline edit, autocomplete, commit messages, smart apply). */
+    /**
+     * v1.2 editor autocomplete: the text to insert at the cursor between [prefix] and [suffix] of [path]. Uses the real
+     * fill-in-the-middle endpoint (DeepSeek, Codestral) when enabled and available, otherwise a short chat completion.
+     */
+    suspend fun complete(prefix: String, suffix: String, path: String): String {
+        val s = settings.state.value
+        val p = secure.provider(s.autocompleteProvider.ifBlank { null }) ?: secure.providers.value.firstOrNull() ?: throw LlmException("No AI provider configured.")
+        if (s.fimAutocomplete && com.pocketagent.app.llm.Fim.kindFor(p) != null) {
+            val model = s.autocompleteModel.ifBlank { null }?.takeIf { p.id == s.autocompleteProvider }
+            val (t, inp, out) = com.pocketagent.app.llm.Fim.complete(p, model, prefix, suffix, 128)
+            runCatching { settings.addUsage(p.id, inp, out, com.pocketagent.app.llm.Pricing.costMicros(model ?: p.model, inp, out)) }
+            return com.pocketagent.app.llm.Fim.clean(t, suffix)
+        }
+        val out = quick(s.autocompleteProvider, s.autocompleteModel,
+            "You are a code completion engine. Continue the code at <CURSOR>. Output ONLY the text to insert at the cursor (no explanation, no markdown fences, do not repeat the prefix or the suffix). Keep it short: complete the current statement or at most a few lines. Output nothing if no completion makes sense.",
+            "File: $path\n<PREFIX>${prefix}</PREFIX><CURSOR><SUFFIX>${suffix}</SUFFIX>", maxTokens = 160)
+        return com.pocketagent.app.llm.Fim.clean(com.pocketagent.app.ui.screens.stripFences(out), suffix)
+    }
+
     suspend fun quick(providerId: String?, model: String?, system: String, user: String, maxTokens: Int = 4096, onDelta: (String) -> Unit = {}): String {
         val p = secure.provider(providerId?.ifBlank { null }) ?: secure.providers.value.firstOrNull() ?: throw LlmException("No AI provider configured.")
         val m = model?.ifBlank { null } ?: p.model
@@ -822,6 +897,13 @@ class AgentManager(
         }
         override suspend fun onTool(tc: ToolCall, text: String, isError: Boolean) { msgs += LlmMessage("tool", text, toolCallId = tc.id, toolName = tc.name) }
         override suspend fun onChange(tc: ToolCall, change: FileChange, exec: ToolExecutor): String {
+            // v1.2: parallel sub-agents of one chat never overwrite each other's files
+            val locks = fileLocks.getOrPut(parent.chatId) { FileLockTable() }
+            locks.tryAcquire(change.path, subId)?.let { other ->
+                val msg = "File ${change.path} is being changed by sub-agent $other. Do not edit it; finish your other work and mention it in your summary."
+                msgs += LlmMessage("tool", msg, toolCallId = tc.id, toolName = tc.name)
+                return msg
+            }
             val r = parent.onChange(tc.copy(id = "sub-$subId-${tc.id}", name = "🤖 " + tc.name), change, exec)
             msgs += LlmMessage("tool", r, toolCallId = tc.id, toolName = tc.name)
             return r
@@ -883,9 +965,11 @@ class AgentManager(
                 subagents.update { m -> m + (parent.chatId to (m[parent.chatId] ?: emptyList()).map { if (it.id == subId) it.copy(state = "running") else it }) }
                 loop(io, parent.chatId, parent, mode)
             }
+            fileLocks[parent.chatId]?.releaseAll(subId)
             subagents.update { m -> m + (parent.chatId to (m[parent.chatId] ?: emptyList()).map { if (it.id == subId) it.copy(state = "done") else it }) }
             "Sub-agent ($subId, ${mode.key}, ${io.steps} steps) result:\n" + text.ifBlank { "(no summary)" } to false
-        } catch (e: CancellationException) { throw e } catch (e: Exception) {
+        } catch (e: CancellationException) { fileLocks[parent.chatId]?.releaseAll(subId); throw e } catch (e: Exception) {
+            fileLocks[parent.chatId]?.releaseAll(subId)
             subagents.update { m -> m + (parent.chatId to (m[parent.chatId] ?: emptyList()).map { if (it.id == subId) it.copy(state = "error", status = e.message ?: "") else it }) }
             "Sub-agent failed: ${e.message}" to true
         }

@@ -18,6 +18,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
@@ -53,6 +54,7 @@ fun ProjectScreen(nav: NavController, name: String, initialTab: Int = 0) {
     Column(Modifier.fillMaxSize()) {
         GlassHeader(name, onBack = { nav.popBackStack() }, subtitle = app.projects.termuxPath(name)) {
             IconButton(onClick = { nav.navigate(Routes.editor(name, "")) }) { Icon(Icons.Default.Edit, stringResource(R.string.editor)) }
+            IconButton(onClick = { nav.navigate("preview/" + android.net.Uri.encode(name)) }) { Icon(painterResource(R.drawable.ic_line_globe), stringResource(R.string.preview)) }
             Box {
                 IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, null) }
                 DropdownMenu(menu, { menu = false }) {

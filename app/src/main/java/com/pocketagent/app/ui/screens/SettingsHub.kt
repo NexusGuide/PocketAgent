@@ -77,6 +77,7 @@ fun SettingsHubScreen(nav: NavController) {
         )),
         HubSection(stringResource(R.string.sec_ai), listOf(
             HubRow("providers", stringResource(R.string.providers_models), providers.size.toString(), R.drawable.ic_line_sparkles, g.accent.primary) { nav.navigate("providers") },
+            HubRow("usage", stringResource(R.string.usage), null, R.drawable.ic_line_sliders, g.accent.tertiary) { nav.navigate("usage") },
             HubRow("agent", stringResource(R.string.agent_editor), null, R.drawable.ic_line_sliders, g.accent.secondary) { nav.navigate("settings/advanced") },
             HubRow("skills", stringResource(R.string.skills), null, R.drawable.ic_line_zap, g.accent.tertiary) { nav.navigate("skills") },
             HubRow("memory", stringResource(R.string.memory), null, R.drawable.ic_line_bookmark, pink) { nav.navigate("memory") },

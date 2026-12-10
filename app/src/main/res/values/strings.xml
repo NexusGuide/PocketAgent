@@ -645,4 +645,21 @@
     <string name="tx_chk_overlay">ترموکس اجازهٔ «نمایش روی برنامه‌های دیگر» دارد</string>
     <string name="tx_install_builtin_instead">نصب در لینوکس داخلی (Alpine) به‌جای ترموکس</string>
     <string name="pkg_preflight">بررسی اتصال به ترموکس…</string>
+    <string name="restore_and_rewind">بازگردانی فایل‌ها و گفتگو</string>
+    <string name="restore_files_only">فقط فایل‌ها</string>
+    <string name="problems">مشکلات</string>
+    <string name="run_debug">اجرا و اشکال‌زدایی</string>
+    <string name="run_diagnostics">بررسی خطاها</string>
+    <string name="word_wrap">شکستن خطوط</string>
+    <string name="classic_editor">ویرایشگر کلاسیک</string>
+    <string name="no_problems">مشکلی پیدا نشد.</string>
+    <string name="no_diagnostics_cmd">برای این پروژه دستور بررسی خطا تعریف نشده است.</string>
+    <string name="usage">مصرف و هزینه</string>
+    <string name="usage_total">هزینهٔ تخمینی کل: %1$s</string>
+    <string name="usage_note">برآورد بر اساس توکن‌های شمرده‌شده در این دستگاه؛ موجودی از خود سرویس خوانده می‌شود (DeepSeek و OpenRouter).</string>
+    <string name="usage_none">هنوز سرویس هوش مصنوعی اضافه نشده است.</string>
+    <string name="usage_balance">موجودی: %1$s</string>
+    <string name="usage_low_balance">موجودی کم است؛ حساب را شارژ کنید یا مدل جایگزین تنظیم کنید.</string>
+    <string name="usage_reset_msg">شمارنده‌های مصرف همهٔ سرویس‌ها صفر شوند؟</string>
+    <string name="reset">بازنشانی</string>
 </resources>

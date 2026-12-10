@@ -300,13 +300,24 @@ fun ChatScreen(nav: NavController, chatId: Long) {
         }, dismissButton = { TextButton(onClick = { editing = null }) { Text(stringResource(R.string.cancel)) } })
     }
     restoreMsg?.let { m ->
-        ConfirmDialog(stringResource(R.string.restore_checkpoint), stringResource(R.string.restore_checkpoint_msg), stringResource(R.string.restore), onConfirm = {
+        // v1.2: restore files only, or files + rewind the chat to that message (its text goes back into the composer)
+        fun restore(rewind: Boolean) {
             restoreMsg = null
             scope.launch {
-                try { val n = app.agent.restoreCheckpoint(m.id); Toast.makeText(context, context.getString(R.string.restored_n, n), Toast.LENGTH_SHORT).show() }
-                catch (e: Exception) { Toast.makeText(context, e.message, Toast.LENGTH_LONG).show() }
+                try {
+                    val (n, text) = app.agent.restoreCheckpoint(m.id, rewind)
+                    if (text != null) input = TextFieldValue(text, TextRange(text.length))
+                    Toast.makeText(context, context.getString(R.string.restored_n, n), Toast.LENGTH_SHORT).show()
+                } catch (e: Exception) { Toast.makeText(context, e.message, Toast.LENGTH_LONG).show() }
             }
-        }, onDismiss = { restoreMsg = null })
+        }
+        AlertDialog(onDismissRequest = { restoreMsg = null }, title = { Text(stringResource(R.string.restore_checkpoint)) },
+            text = { Text(stringResource(R.string.restore_checkpoint_msg)) },
+            confirmButton = { TextButton(onClick = { restore(true) }) { Text(stringResource(R.string.restore_and_rewind)) } },
+            dismissButton = { Row {
+                TextButton(onClick = { restore(false) }) { Text(stringResource(R.string.restore_files_only)) }
+                TextButton(onClick = { restoreMsg = null }) { Text(stringResource(R.string.cancel)) }
+            } })
     }
     applyReq?.let { (code, path) ->
         if (c != null) ApplyCodeDialog(c.projectName, c.providerId, c.model, code, path) { applyReq = null }

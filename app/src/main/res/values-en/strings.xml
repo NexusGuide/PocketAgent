@@ -645,4 +645,21 @@
     <string name="tx_chk_overlay">Termux may “display over other apps”</string>
     <string name="tx_install_builtin_instead">Install in the built-in Linux (Alpine) instead</string>
     <string name="pkg_preflight">Checking the connection…</string>
+    <string name="restore_and_rewind">Restore files &amp; chat</string>
+    <string name="restore_files_only">Files only</string>
+    <string name="problems">Problems</string>
+    <string name="run_debug">Run &amp; debug</string>
+    <string name="run_diagnostics">Run diagnostics</string>
+    <string name="word_wrap">Word wrap</string>
+    <string name="classic_editor">Classic editor</string>
+    <string name="no_problems">No problems found.</string>
+    <string name="no_diagnostics_cmd">No diagnostics command is set for this project.</string>
+    <string name="usage">Usage &amp; cost</string>
+    <string name="usage_total">Estimated total cost: %1$s</string>
+    <string name="usage_note">Estimated from tokens counted on this device; balance is read from the provider (DeepSeek, OpenRouter).</string>
+    <string name="usage_none">No AI providers added yet.</string>
+    <string name="usage_balance">Balance: %1$s</string>
+    <string name="usage_low_balance">Low balance: top up the account or set a fallback model.</string>
+    <string name="usage_reset_msg">Reset the usage counters of all providers?</string>
+    <string name="reset">Reset</string>
 </resources>

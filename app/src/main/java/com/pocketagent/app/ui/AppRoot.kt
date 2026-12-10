@@ -71,8 +71,17 @@ fun AppRoot(openChat: Long? = null, onOpened: () -> Unit = {}) {
         composable("editor/{project}?path={path}", arguments = listOf(
             navArgument("project") { type = NavType.StringType },
             navArgument("path") { type = NavType.StringType; defaultValue = "" })) {
+            CodeEditorScreen(nav, it.arguments!!.getString("project")!!, it.arguments!!.getString("path")!!)
+        }
+        composable("editor-classic/{project}?path={path}", arguments = listOf(
+            navArgument("project") { type = NavType.StringType },
+            navArgument("path") { type = NavType.StringType; defaultValue = "" })) {
             EditorScreen(nav, it.arguments!!.getString("project")!!, it.arguments!!.getString("path")!!)
         }
+        composable("preview/{project}", arguments = listOf(navArgument("project") { type = NavType.StringType })) {
+            PreviewScreen(nav, it.arguments!!.getString("project")!!)
+        }
+        composable("usage") { UsageScreen(nav) }
         composable("providers") { ProvidersScreen(nav) }
         composable("provider/{id}", arguments = listOf(navArgument("id") { type = NavType.StringType })) {
             ProviderEditScreen(nav, it.arguments!!.getString("id")!!)

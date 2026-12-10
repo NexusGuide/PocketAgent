@@ -102,6 +102,9 @@ interface ChatDao {
     @Query("UPDATE messages SET compacted = 1 WHERE chatId = :chatId AND id < :beforeId")
     suspend fun markCompacted(chatId: Long, beforeId: Long)
 
+    @Query("UPDATE messages SET compacted = 0 WHERE chatId = :chatId")
+    suspend fun uncompactAll(chatId: Long)
+
     @Query("SELECT * FROM chats WHERE background = 1 ORDER BY updatedAt DESC")
     fun backgroundChats(): Flow<List<ChatEntity>>
 

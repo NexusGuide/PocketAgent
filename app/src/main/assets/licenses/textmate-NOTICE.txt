@@ -1,0 +1,7 @@
+Code editor: sora-editor 0.23.5 (https://github.com/Rosemoe/sora-editor), GNU LGPL v2.1, used unmodified as a library.
+TextMate support: Eclipse tm4e (EPL-2.0), bundled in sora-editor language-textmate; joni/jcodings (MIT); Gson (Apache-2.0); snakeyaml-engine (Apache-2.0).
+TextMate grammars and language configurations:
+ - java, kotlin, python, xml, html, javascript, markdown: from the sora-editor sample app (originally from VS Code / respective TextMate bundles, MIT).
+ - json, shellscript, typescript, go, rust, c, css, yaml, ini: from Microsoft VS Code 1.85.0 extensions (MIT, Copyright (c) Microsoft Corporation and the respective grammar authors).
+Language configurations were reduced to comments/brackets/autoClosingPairs/surroundingPairs.
+Themes nocturne-dark / nocturne-light: Pocket Agent.
