@@ -134,3 +134,9 @@ java -jar $BT/lib/apksigner.jar verify --verbose --print-certs dist/PocketAgent-
 - Images are EXIF-rotated and downscaled to ≤1568 px JPEG q85 on import (pure math in `util/Attachments.kt`, unit-tested).
 - Voice input: platform `SpeechRecognizer` (no new library); language from Settings → App → Voice input language (auto/fa-IR/en-US).
 - New line icons (camera, file_text, file_code, file_archive, file_media, stop) via `tools/gen_icons.py`. No new dependencies.
+
+## 11. v1.2 part 4 notes
+- New dependency: `androidx.work:work-runtime-ktx:2.9.1` (ResumeWorker — backup restart of interrupted agent tasks).
+- No Room schema change (still v4). Resume state lives in `filesDir/active_tasks.json`, dev-tools install state in `filesDir/tool_install.json`.
+- New permission `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` (asked with an explanation in Settings → Background work).
+- Plurals live in `res/values*/plurals.xml` (hand-written; `tools/gen_strings.py` only generates strings.xml).

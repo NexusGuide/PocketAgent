@@ -93,6 +93,7 @@ fun SettingsHubScreen(nav: NavController) {
             HubRow("mcp", stringResource(R.string.mcp_servers), mcp.size.toString(), R.drawable.ic_line_plug, g.accent.secondary) { nav.navigate("mcp") },
             HubRow("execution", stringResource(R.string.execution), when (engine) { com.pocketagent.app.exec.EngineKind.TERMUX -> "Termux"; com.pocketagent.app.exec.EngineKind.BUILTIN -> stringResource(R.string.engine_builtin); null -> stringResource(R.string.not_set_up) },
                 R.drawable.ic_line_terminal, green) { nav.navigate("execution") },
+            HubRow("background", stringResource(R.string.background_work), null, R.drawable.ic_line_zap, amber) { nav.navigate("background") },
         )),
         HubSection(stringResource(R.string.sec_about), listOf(
             HubRow("about", stringResource(R.string.about), "v" + BuildConfig.VERSION_NAME, R.drawable.ic_line_info, cs.onSurfaceVariant) { about = true },

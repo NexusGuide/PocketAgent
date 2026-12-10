@@ -39,6 +39,79 @@ object Bidi {
     /** True when the text contains any RTL-script letter (used to pick the Vazirmatn font). */
     fun hasRtl(s: String): Boolean = s.any { isRtlChar(it) }
 
+    const val LRI = '\u2066'
+    const val PDI = '\u2069'
+
+    /** Wraps [s] in Left-to-Right Isolate … Pop Directional Isolate so it keeps its own order inside RTL text. */
+    fun ltrIsolate(s: String): String = if (s.isEmpty()) s else "$LRI$s$PDI"
+
+    private fun isLatinOrDigit(c: Char) = c in 'A'..'Z' || c in 'a'..'z' || c in '0'..'9' || (c.isLetter() && isLtrChar(c))
+    private const val RUN_INNER = "._-/\\:#@=+*'\"()[]{}<>$%&|~^,;!?`"
+    private const val TRAIL_STRIP = " .,:;!?،؛'\"`"
+
+    /**
+     * Ranges [start, end) of left-to-right runs inside RTL text: Latin words/identifiers with the symbols between them
+     * ("loadAll()", "app.js", "npm run build"), without trailing sentence punctuation; unbalanced closing brackets are dropped.
+     */
+    fun ltrRuns(text: String): List<IntRange> {
+        val out = ArrayList<IntRange>()
+        var i = 0
+        while (i < text.length) {
+            if (!isLatinOrDigit(text[i]) || text[i].isDigit()) { i++; continue }   // runs start at a Latin letter
+            var j = i
+            while (j < text.length) {
+                val c = text[j]
+                if (isLatinOrDigit(c) || c in RUN_INNER) { j++; continue }
+                if (c == ' ') {
+                    var k = j; while (k < text.length && text[k] == ' ') k++
+                    if (k < text.length && (isLatinOrDigit(text[k]) || text[k] in "-./(\"'")) { j = k; continue }
+                }
+                break
+            }
+            var e = j
+            while (e > i) {
+                val c = text[e - 1]
+                if (c in TRAIL_STRIP) { e--; continue }
+                if (c in ")]}") {
+                    val open = when (c) { ')' -> '('; ']' -> '['; else -> '{' }
+                    val seg = text.substring(i, e)
+                    if (seg.count { it == open } < seg.count { it == c }) { e--; continue }
+                }
+                break
+            }
+            if (e > i) out += i until e
+            i = maxOf(j, i + 1)
+        }
+        return out
+    }
+
+    /**
+     * Inserts LRI…PDI around LTR runs and the given [extra] ranges (inline code) of an RTL paragraph.
+     * Returns the new text and offset mappers for span starts and ends.
+     */
+    class Isolated(val text: String, private val marks: List<Int>) {
+        /** span start: moves past every mark inserted at or before it */
+        fun start(i: Int) = i + marks.count { it <= i }
+        /** span end: does not include a mark inserted exactly at it */
+        fun end(i: Int) = i + marks.count { it < i }
+    }
+
+    fun isolate(text: String, extra: List<IntRange> = emptyList()): Isolated {
+        val ranges = (ltrRuns(text).filter { r -> extra.none { x -> r.first <= x.last && x.first <= r.last } } + extra.filter { !it.isEmpty() })
+            .sortedBy { it.first }
+        val merged = ArrayList<IntRange>()
+        for (r in ranges) { val l = merged.lastOrNull(); if (l != null && r.first <= l.last) merged[merged.size - 1] = l.first..maxOf(l.last, r.last) else merged += r }
+        if (merged.isEmpty()) return Isolated(text, emptyList())
+        val sb = StringBuilder(); val marks = ArrayList<Int>(); var last = 0
+        for (r in merged) {
+            sb.append(text, last, r.first).append(LRI); marks += r.first
+            sb.append(text, r.first, r.last + 1).append(PDI); marks += r.last + 1
+            last = r.last + 1
+        }
+        sb.append(text, last, text.length)
+        return Isolated(sb.toString(), marks)
+    }
+
     private const val FA_DIGITS = "۰۱۲۳۴۵۶۷۸۹"
 
     /** Converts ASCII digits to Persian digits ("12" -> "۱۲"). */

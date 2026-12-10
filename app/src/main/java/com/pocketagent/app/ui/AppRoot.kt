@@ -59,6 +59,7 @@ fun AppRoot(openChat: Long? = null, onOpened: () -> Unit = {}) {
         composable("appearance") { AppearanceScreen(nav) }
         composable("security") { SecurityScreen(nav) }
         composable("execution") { ExecutionScreen(nav) }
+        composable("background") { BackgroundScreen(nav) }
         composable("project/{name}?tab={tab}", arguments = listOf(navArgument("name") { type = NavType.StringType },
             navArgument("tab") { type = NavType.IntType; defaultValue = 0 })) {
             ProjectScreen(nav, it.arguments!!.getString("name")!!, it.arguments!!.getInt("tab"))

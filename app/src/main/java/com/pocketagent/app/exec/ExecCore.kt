@@ -343,37 +343,104 @@ object PackageCommands {
     val DEV_TOOLS = listOf("git", "python", "nodejs-lts", "openjdk-17", "clang", "make", "cmake", "rust", "golang")
 }
 
-/** Very small ANSI SGR parser → spans (for terminal rendering). */
+/**
+ * ANSI SGR parser → styled spans for terminal rendering: 16 colors, 256-color and true-color (fg/bg), bold, dim,
+ * italic, underline, inverse. Other CSI sequences (cursor moves, erase), OSC titles/hyperlinks and charset selections
+ * are dropped; a bare \r (progress redraw) keeps only the text after it.
+ */
 object Ansi {
-    data class Span(val text: String, val fg: Int? = null, val bold: Boolean = false)
-    private val esc = Regex("\u001B\\[([0-9;?]*)([A-Za-z])")
+    data class Span(
+        val text: String, val fg: Int? = null, val bold: Boolean = false,
+        /** 0xRRGGBB for 256-color (16–255) and true-color foregrounds; [fg] stays the 0–15 palette index */
+        val fgRgb: Int? = null, val bg: Int? = null, val bgRgb: Int? = null,
+        val dim: Boolean = false, val italic: Boolean = false, val underline: Boolean = false,
+    )
+    private val esc = Regex("\u001B\\[([0-9;:?<=>]*)([ -/]*[@-~])|\u001B\\][^\u0007\u001B]*(?:\u0007|\u001B\\\\)|\u001B[()][0-9A-Za-z]|\u001B[=>78NOM]")
+
+    /** xterm 256-color index → 0xRRGGBB (indices < 16 are returned as palette indexes by the parser instead). */
+    fun xterm256(i: Int): Int = when {
+        i < 16 -> 0
+        i < 232 -> { val n = i - 16; val lv = intArrayOf(0, 95, 135, 175, 215, 255); (lv[n / 36] shl 16) or (lv[(n / 6) % 6] shl 8) or lv[n % 6] }
+        else -> { val v = 8 + (i - 232) * 10; (v shl 16) or (v shl 8) or v }
+    }
+
+    private class St { var fg: Int? = null; var fgRgb: Int? = null; var bg: Int? = null; var bgRgb: Int? = null
+        var bold = false; var dim = false; var italic = false; var underline = false; var inverse = false
+        fun reset() { fg = null; fgRgb = null; bg = null; bgRgb = null; bold = false; dim = false; italic = false; underline = false; inverse = false }
+        fun span(t: String) = if (!inverse) Span(t, fg, bold, fgRgb, bg, bgRgb, dim, italic, underline)
+            else Span(t, bg ?: (if (bgRgb == null) 0 else null), bold, bgRgb, fg ?: (if (fgRgb == null) 7 else null), fgRgb, dim, italic, underline)
+    }
 
     fun parse(s: String): List<Span> {
         val out = ArrayList<Span>()
-        var fg: Int? = null; var bold = false; var last = 0
+        val st = St(); var last = 0
         for (m in esc.findAll(s)) {
-            if (m.range.first > last) out += Span(s.substring(last, m.range.first), fg, bold)
+            if (m.range.first > last) out += st.span(s.substring(last, m.range.first))
             last = m.range.last + 1
-            if (m.groupValues[2] != "m") continue
-            val codes = m.groupValues[1].split(';').map { it.toIntOrNull() ?: 0 }
+            if (!m.value.startsWith("\u001B[") || m.groupValues[2] != "m") continue
+            val codes = m.groupValues[1].split(';', ':').map { it.toIntOrNull() ?: 0 }
             var i = 0
             while (i < codes.size) {
                 val c = codes[i]
                 when {
-                    c == 0 -> { fg = null; bold = false }
-                    c == 1 -> bold = true
-                    c == 22 -> bold = false
-                    c == 39 -> fg = null
-                    c in 30..37 -> fg = c - 30
-                    c in 90..97 -> fg = c - 90 + 8
-                    c == 38 && codes.getOrNull(i + 1) == 5 -> { fg = codes.getOrNull(i + 2)?.let { if (it < 16) it else null }; i += 2 }
-                    c == 38 && codes.getOrNull(i + 1) == 2 -> i += 4
+                    c == 0 -> st.reset()
+                    c == 1 -> st.bold = true
+                    c == 2 -> st.dim = true
+                    c == 3 -> st.italic = true
+                    c == 4 -> st.underline = true
+                    c == 7 -> st.inverse = true
+                    c == 22 -> { st.bold = false; st.dim = false }
+                    c == 23 -> st.italic = false
+                    c == 24 -> st.underline = false
+                    c == 27 -> st.inverse = false
+                    c == 39 -> { st.fg = null; st.fgRgb = null }
+                    c == 49 -> { st.bg = null; st.bgRgb = null }
+                    c in 30..37 -> { st.fg = c - 30; st.fgRgb = null }
+                    c in 90..97 -> { st.fg = c - 90 + 8; st.fgRgb = null }
+                    c in 40..47 -> { st.bg = c - 40; st.bgRgb = null }
+                    c in 100..107 -> { st.bg = c - 100 + 8; st.bgRgb = null }
+                    (c == 38 || c == 48) && codes.getOrNull(i + 1) == 5 -> {
+                        val n = codes.getOrNull(i + 2) ?: 0
+                        if (c == 38) { if (n < 16) { st.fg = n; st.fgRgb = null } else { st.fg = null; st.fgRgb = xterm256(n) } }
+                        else { if (n < 16) { st.bg = n; st.bgRgb = null } else { st.bg = null; st.bgRgb = xterm256(n) } }
+                        i += 2
+                    }
+                    (c == 38 || c == 48) && codes.getOrNull(i + 1) == 2 -> {
+                        val rgb = ((codes.getOrNull(i + 2) ?: 0).coerceIn(0, 255) shl 16) or ((codes.getOrNull(i + 3) ?: 0).coerceIn(0, 255) shl 8) or (codes.getOrNull(i + 4) ?: 0).coerceIn(0, 255)
+                        if (c == 38) { st.fg = null; st.fgRgb = rgb } else { st.bg = null; st.bgRgb = rgb }
+                        i += 4
+                    }
                 }
                 i++
             }
         }
-        if (last < s.length) out += Span(s.substring(last), fg, bold)
-        return out.map { it.copy(text = it.text.replace("\r\n", "\n").replace(Regex("[^\n]*\r(?!\n)"), "")) }.filter { it.text.isNotEmpty() }
+        if (last < s.length) out += st.span(s.substring(last))
+        return carriageReturns(out).filter { it.text.isNotEmpty() }
+    }
+
+    /** "50%\r100%\rdone" → "done": a bare \r drops what came before it on the same line (across spans too). */
+    private fun carriageReturns(spans: List<Span>): List<Span> {
+        val out = ArrayList<Span>()
+        fun clearLine() {   // drop the current line's text already emitted
+            while (out.isNotEmpty()) {
+                val prev = out.last(); val pn = prev.text.lastIndexOf('\n')
+                if (pn >= 0) { out[out.size - 1] = prev.copy(text = prev.text.substring(0, pn + 1)); break }
+                out.removeAt(out.size - 1)
+            }
+        }
+        var pendingCr = false   // a \r ended the previous span: it is a redraw unless a \n follows
+        for (sp0 in spans) {
+            var t = sp0.text.replace("\r\n", "\n")
+            if (pendingCr) { pendingCr = false; if (!t.startsWith("\n")) clearLine() }
+            while (true) {
+                val r = t.indexOf('\r'); if (r < 0) break
+                if (r == t.length - 1) { t = t.substring(0, r); pendingCr = true; break }
+                val nl = t.lastIndexOf('\n', r)
+                t = if (nl >= 0) t.substring(0, nl + 1) + t.substring(r + 1) else { clearLine(); t.substring(r + 1) }
+            }
+            out += sp0.copy(text = t)
+        }
+        return out
     }
 
     fun strip(s: String) = parse(s).joinToString("") { it.text }

@@ -30,6 +30,10 @@ import java.util.Base64
 import java.util.UUID
 
 data class ConfirmRequest(val title: String, val message: String, val deferred: CompletableDeferred<Boolean>)
+/** A command the agent is running right now in a chat (live terminal card / notification). */
+data class LiveCmd(val runId: String?, val cmd: String, val startedAt: Long = System.currentTimeMillis())
+/** Something the user must approve; shown in chat and as a notification with Approve/Deny actions. */
+data class Approval(val key: String, val chatId: Long?, val messageId: Long?, val title: String, val detail: String)
 data class SubProgress(val id: String, val task: String, val mode: String, val state: String, val status: String, val steps: Int)
 
 /** Conversation backend for one agent loop (a persisted chat or an in-memory sub-agent). */
@@ -81,6 +85,20 @@ class AgentManager(
     /** "Add selection to chat": project → pending context snippet shown as a chip in the chat input. */
     val pendingSelection = MutableStateFlow<Map<String, String>>(emptyMap())
 
+    /** command currently running per chat */
+    val liveCommand = MutableStateFlow<Map<Long, LiveCmd>>(emptyMap())
+    /** arguments of the tool each chat is executing (for the notification's step text) */
+    val statusArgs = MutableStateFlow<Map<Long, String>>(emptyMap())
+    /** current step number per chat */
+    val stepNo = MutableStateFlow<Map<Long, Int>>(emptyMap())
+    /** pending approvals (file changes, confirmations) for the notification actions */
+    val approvals = MutableStateFlow<List<Approval>>(emptyList())
+    /** replies typed in the notification while the chat was running; inserted before the next step */
+    private val queuedReplies = java.util.concurrent.ConcurrentHashMap<Long, MutableList<String>>()
+    /** tasks saved for resume after the process dies */
+    val activeTasks = ActiveTaskStore(File(context.filesDir, "active_tasks.json"))
+    @Volatile private var resumedOnce = false
+
     @Volatile var appInForeground = false
 
     fun isRunning(chatId: Long) = chatId in running.value
@@ -95,8 +113,33 @@ class AgentManager(
     suspend fun askConfirm(title: String, message: String): Boolean = confirmMutex.withLock {
         val d = CompletableDeferred<Boolean>()
         confirm.value = ConfirmRequest(title, message, d)
-        AgentService.notifyAttention(context, title)
-        try { d.await() } finally { if (confirm.value?.deferred === d) confirm.value = null }
+        val ap = Approval("confirm", running.value.singleOrNull(), null, title, message.take(300))
+        approvals.update { it + ap }
+        AgentService.notifyApproval(context, ap)
+        try { d.await() } finally {
+            if (confirm.value?.deferred === d) confirm.value = null
+            approvals.update { l -> l.filterNot { it === ap } }
+            AgentService.cancelApproval(context, ap)
+        }
+    }
+
+    /** Approve/Deny pressed in a notification. */
+    fun answerApproval(key: String, messageId: Long?, ok: Boolean) {
+        if (key == "confirm") { if (confirm.value != null) answerConfirm(ok) }
+        else if (messageId != null) decideChange(messageId, ok)
+    }
+
+    /** Reply typed in a notification: sent now, or queued until the running agent's next step. */
+    fun replyFromNotification(chatId: Long, text: String) {
+        val t = text.trim(); if (t.isEmpty()) return
+        if (isRunning(chatId)) queuedReplies.getOrPut(chatId) { java.util.Collections.synchronizedList(mutableListOf()) }.add(t)
+        else send(chatId, t)
+    }
+
+    /** Continues a run that stopped at the step limit (same task, same history). */
+    fun continueRun(chatId: Long) {
+        if (isRunning(chatId)) return
+        start(chatId) { runMain(chatId) }
     }
 
     // ------------------------------------------------------------------ GitHub accounts & connections
@@ -197,7 +240,7 @@ class AgentManager(
 
     // ------------------------------------------------------------------ tools wiring
 
-    fun executorFor(project: String) = ToolExecutor(
+    fun executorFor(project: String, chatId: Long? = null) = ToolExecutor(
         root = projects.dir(project),
         githubAccount = { githubAccountFor(project) },
         gitAuthor = { authorFor(project) },
@@ -208,7 +251,13 @@ class AgentManager(
             confirm = { t, m -> askConfirm(t, m) },
             autoApproveCommands = { settings.state.value.autoApproveCommands },
             codebaseSearch = { q, k -> indexes.search(project, projects.dir(project), q, k) },
-            runCommand = { cmd, cwd, timeout, source, keep -> runInProject(project, cmd, cwd, timeout, source, keep).render() },
+            runCommand = { cmd, cwd, timeout, source, keep ->
+                if (chatId != null) liveCommand.update { it + (chatId to LiveCmd(null, cmd)) }
+                try {
+                    runInProject(project, cmd, cwd, timeout, source, keep,
+                        onStart = { id -> if (chatId != null) liveCommand.update { m -> m + (chatId to LiveCmd(id, cmd, m[chatId]?.startedAt ?: System.currentTimeMillis())) } }).render()
+                } finally { if (chatId != null) liveCommand.update { it - chatId } }
+            },
             installPackages = { names -> installPackages(project, names) },
             stopProcess = { id -> if (exec.runs.value.any { it.id == id && it.state == "running" }) { exec.stop(id); "Stopping $id." } else "No running process $id. Running: " + exec.running().joinToString { it.id + " " + it.cmd.take(40) }.ifEmpty { "none" } },
             engineName = { exec.activeEngine()?.name?.lowercase() ?: "none" },
@@ -220,14 +269,14 @@ class AgentManager(
 
     /** Runs a command in the project on the active engine (Termux or built-in Linux), streams it, and records it in the Terminal history. */
     suspend fun runInProject(project: String, cmd: String, cwdRel: String = ".", timeout: Int? = null, source: String = "user", keepRunning: Boolean = false,
-                             onChunk: (String) -> Unit = {}): com.pocketagent.app.termux.CmdResult {
+                             onStart: (String) -> Unit = {}, onChunk: (String) -> Unit = {}): com.pocketagent.app.termux.CmdResult {
         val root = projects.dir(project)
         val cwd = File(root, cwdRel.trim().removePrefix("/").ifBlank { "." }).canonicalFile
         if (!cwd.path.startsWith(root.canonicalPath)) return com.pocketagent.app.termux.CmdResult("", "", null, "cwd escapes the project")
         val rel = cwd.relativeTo(root.canonicalFile).invariantSeparatorsPath.ifEmpty { "." }
         val entryId = dao.insertTerminal(TerminalEntry(projectName = project, command = cmd, cwd = rel, source = source, running = true))
         val started = System.currentTimeMillis()
-        val (_, r) = exec.run(project, cmd, cwd, timeout ?: settings.state.value.commandTimeout, keepRunning, source, onChunk = onChunk)
+        val (_, r) = exec.run(project, cmd, cwd, timeout ?: settings.state.value.commandTimeout, keepRunning, source, onStart = onStart, onChunk = onChunk)
         dao.updateTerminal(TerminalEntry(entryId, project, cmd, rel,
             r.stdout.takeLast(60_000), r.stderr.takeLast(30_000), r.exitCode, r.error, source, false, started, r.durationMs))
         return r
@@ -421,10 +470,37 @@ class AgentManager(
         return id
     }
 
+    /**
+     * Continues tasks that were running when the process died (app swiped away / killed by the system), from the
+     * same step: tool calls that never got a result are executed first, then the loop goes on. At most
+     * [TaskResume.MAX_RESUMES] times per task so a crash cannot loop forever.
+     */
+    private suspend fun resumeInterrupted() {
+        if (resumedOnce) return
+        resumedOnce = true
+        val now = System.currentTimeMillis()
+        val saved = activeTasks.all()
+        val go = TaskResume.toResume(saved, running.value, now)
+        saved.filter { t -> go.none { it.chatId == t.chatId } && t.chatId !in running.value }.forEach { activeTasks.remove(it.chatId) }
+        for (t in go) {
+            if (dao.chat(t.chatId) == null) { activeTasks.remove(t.chatId); continue }
+            activeTasks.put(t.copy(resumes = t.resumes + 1, updatedAt = now))
+            dao.insertMessage(MessageEntity(chatId = t.chatId, role = "system", content = "↻ resumed after the app was closed (step ${t.step})"))
+            start(t.chatId, keepTask = true) { runMain(t.chatId, resumeStep = t.step) }
+        }
+        if (go.isNotEmpty()) com.pocketagent.app.service.ResumeWorker.schedule(context)
+    }
+
+    /** Public entry for the resume worker / service restart. */
+    fun resumeNow() { scope.launch { queueMutex.withLock { resumedOnce = false; resumeInterrupted() } } }
+
+    fun hasActiveTasks() = activeTasks.all().isNotEmpty()
+
     /** Starts queued background tasks (max 2 concurrently). Also called on app start. */
     fun pump() {
         scope.launch {
             queueMutex.withLock {
+                resumeInterrupted()
                 val runningBg = dao.chatsInState("running").count { it.id in running.value }
                 dao.chatsInState("running").filter { it.id !in running.value }.forEach { dao.setTaskState(it.id, "stopped") }
                 val queued = dao.chatsInState("queued")
@@ -438,8 +514,11 @@ class AgentManager(
         }
     }
 
-    private fun start(chatId: Long, body: suspend () -> Unit) {
+    private fun start(chatId: Long, keepTask: Boolean = false, body: suspend () -> Unit) {
         var outcome = "done"
+        val now0 = System.currentTimeMillis()
+        if (!keepTask) activeTasks.put(ActiveTask(chatId, 0, now0, now0, activeTasks.get(chatId)?.resumes ?: 0))
+        com.pocketagent.app.service.ResumeWorker.schedule(context)
         val job = scope.launch(start = CoroutineStart.LAZY) {
             try {
                 body()
@@ -459,13 +538,21 @@ class AgentManager(
                         pendingChanges.remove(it.id)
                         dao.updateMessage(it.copy(changeStatus = "rejected", content = "Cancelled: the user stopped the agent before reviewing this change.", isError = true))
                     }
+                    activeTasks.remove(chatId)
                     val chat = dao.chat(chatId)
                     if (chat?.background == true) dao.setTaskState(chatId, outcome)
                     if (chat != null && (chat.background || !appInForeground)) {
-                        val last = dao.messages(chatId).lastOrNull { it.role == "assistant" && it.content.isNotBlank() }?.content ?: ""
-                        AgentService.notifyFinished(context, chat, outcome, last.take(200))
+                        val msgs = dao.messages(chatId)
+                        val lastUser = msgs.indexOfLast { it.role == "user" }
+                        val runMsgs = msgs.drop(lastUser + 1)
+                        val last = runMsgs.lastOrNull { it.role == "assistant" && it.content.isNotBlank() }?.content ?: ""
+                        val changes = runMsgs.mapNotNull { m -> m.changeJson?.let { j -> runCatching { AppJson.decodeFromString(FileChange.serializer(), j).path }.getOrNull()?.let { it to m.changeStatus } } }
+                        AgentService.notifyFinished(context, chat, outcome, com.pocketagent.app.service.NotifText.summary(last), com.pocketagent.app.service.NotifText.changedFiles(changes))
                     }
                 }
+                liveCommand.update { it - chatId }
+                statusArgs.update { it - chatId }
+                stepNo.update { it - chatId }
                 streaming.update { it - chatId }
                 status.update { it - chatId }
                 subagents.update { it - chatId }
@@ -482,7 +569,7 @@ class AgentManager(
 
     fun compactNow(chatId: Long) {
         if (isRunning(chatId)) return
-        start(chatId) { compact(chatId, force = true) }
+        start(chatId, keepTask = true) { compact(chatId, force = true) }
     }
 
     suspend fun restoreCheckpoint(messageId: Long): Int {
@@ -627,10 +714,16 @@ class AgentManager(
                 content = "", changeJson = AppJson.encodeToString(FileChange.serializer(), change), changeStatus = if (auto) "accepted" else "pending"))
             val accepted = if (auto) true else {
                 setStatus("awaiting_approval")
-                AgentService.notifyAttention(context, change.path)
+                val ap = Approval("change", chatId, id, change.path, change.kind)
+                approvals.update { it + ap }
+                AgentService.notifyApproval(context, ap)
                 val d = CompletableDeferred<Boolean>()
                 pendingChanges[id] = d
-                try { d.await() } finally { pendingChanges.remove(id) }
+                try { d.await() } finally {
+                    pendingChanges.remove(id)
+                    approvals.update { l -> l.filterNot { it === ap } }
+                    AgentService.cancelApproval(context, ap)
+                }
             }
             val resultText = if (accepted) {
                 try {
@@ -677,9 +770,40 @@ class AgentManager(
         override fun endStream() {}
     }
 
-    private suspend fun runMain(chatId: Long) {
+    private suspend fun runMain(chatId: Long, resumeStep: Int? = null) {
         val chat = dao.chat(chatId) ?: return
-        loop(ChatIo(chatId), chatId, null, AgentMode.of(chat.mode))
+        val mode = AgentMode.of(chat.mode)
+        val io = ChatIo(chatId)
+        if (resumeStep != null) {
+            // the run had already produced its final answer when the process died: nothing left to do
+            val lastReal = dao.messages(chatId).lastOrNull { it.role != "system" }
+            if (lastReal?.role == "assistant" && lastReal.toolCallsJson.isNullOrBlank() && lastReal.content.isNotBlank()) return
+            finishInterruptedCalls(io, chat, mode)
+        }
+        val first = if (resumeStep != null) TaskResume.nextStep(resumeStep, settings.state.value.maxSteps) else 1
+        loop(io, chatId, null, mode, first)
+    }
+
+    /** After a restart: runs the last assistant turn's tool calls that never got a result (same approvals as before). */
+    private suspend fun finishInterruptedCalls(io: ChatIo, chat: ChatEntity, mode: AgentMode) {
+        val msgs = dao.messages(chat.id).filter { !it.compacted }
+        val lastA = msgs.lastOrNull { it.role == "assistant" } ?: return
+        if (msgs.any { it.id > lastA.id && it.role == "user" }) return
+        val calls = lastA.toolCallsJson?.let { runCatching { AppJson.decodeFromString(callsSer, it) }.getOrNull() } ?: return
+        // a change that was waiting for approval when the process died is proposed again (its card is replaced)
+        msgs.filter { it.id > lastA.id && it.role == "tool" && it.changeStatus == "pending" && it.content.isEmpty() }.forEach { dao.deleteMessage(it.id) }
+        val answered = msgs.filter { it.id > lastA.id && it.role == "tool" && !(it.changeStatus == "pending" && it.content.isEmpty()) }.map { it.toolCallId }.toSet()
+        val missing = TaskResume.missingCalls(calls, answered)
+        if (missing.isEmpty()) return
+        val general = isGeneral(chat.projectName)
+        val routes: Map<String, McpRoute> = if (mode == AgentMode.AGENT && !general) try { mcp.agentTools() } catch (e: Exception) { emptyMap() } else emptyMap()
+        val ex = executorFor(chat.projectName, chat.id)
+        for (tc in missing) {
+            currentCoroutineContext().ensureActive()
+            if (tc.name == "spawn_subagent") { io.onTool(tc, "(interrupted: the sub-agent stopped when the app was closed; spawn it again if still needed)", true); continue }
+            io.setStatus(tc.name); statusArgs.update { it + (chat.id to tc.arguments) }
+            executeOne(io, ex, tc, mode, routes)
+        }
     }
 
     /** Runs one sub-agent (bounded by a 3-permit semaphore) and returns (summary, isError). */
@@ -705,12 +829,18 @@ class AgentManager(
     }
 
     /** The agent loop. [subParent] != null → this is a sub-agent (no compaction, no further spawning). */
-    private suspend fun loop(io: LoopIo, chatId: Long, subParent: ChatIo?, mode: AgentMode): String {
+    private suspend fun loop(io: LoopIo, chatId: Long, subParent: ChatIo?, mode: AgentMode, firstStep: Int = 1): String {
         val isSub = subParent != null
         val maxSteps = settings.state.value.maxSteps.coerceIn(1, 200).let { if (isSub) minOf(it, 30) else it }
         var lastText = ""
-        for (step in 1..maxSteps) {
+        for (step in firstStep.coerceAtMost(maxSteps)..maxSteps) {
             currentCoroutineContext().ensureActive()
+            if (!isSub) {
+                stepNo.update { it + (chatId to step) }
+                activeTasks.update(chatId) { it.copy(step = step, updatedAt = System.currentTimeMillis()) }
+                // replies typed in the notification while the agent worked
+                queuedReplies.remove(chatId)?.toList()?.forEach { r -> dao.insertMessage(MessageEntity(chatId = chatId, role = "user", content = r)) }
+            }
             if (!isSub) try { compact(chatId, force = false) } catch (e: CancellationException) { throw e } catch (e: Exception) {
                 io.note("⚠ compaction failed: ${e.message}", true)
             }
@@ -728,7 +858,7 @@ class AgentManager(
             if (result.text.isNotBlank()) lastText = result.text
             if (result.toolCalls.isEmpty()) return lastText
 
-            val exec = executorFor(chat.projectName)
+            val exec = executorFor(chat.projectName, if (isSub) null else chatId)
             coroutineScope {
                 val parentIo = io as? ChatIo
                 val spawns = if (!isSub && parentIo != null) result.toolCalls.filter { it.name == "spawn_subagent" }
@@ -740,11 +870,12 @@ class AgentManager(
                     if (sp != null) { val (t, err) = sp.await(); io.onTool(tc, t, err); continue }
                     if (tc.name == "spawn_subagent") { io.onTool(tc, "Sub-agents cannot spawn further sub-agents; do the work yourself.", true); continue }
                     io.setStatus(tc.name)
+                    if (!isSub) statusArgs.update { it + (chatId to tc.arguments) }
                     executeOne(io, exec, tc, mode, routes)
                 }
             }
         }
-        io.note("⚠ max steps ($maxSteps) reached")
+        if (isSub) io.note("⚠ max steps ($maxSteps) reached") else io.note(com.pocketagent.app.util.StepLimit.marker(maxSteps))
         return lastText
     }
 

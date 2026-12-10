@@ -22,7 +22,7 @@ data class Settings(
     val theme: String = "dark",          // dark | light | system
     val language: String = "fa",         // fa | en | system
     val autoApprove: Boolean = false,
-    val maxSteps: Int = 25,
+    val maxSteps: Int = 50,
     val contextTokens: Int = 60000,      // compaction threshold (estimated tokens)
     val gitAuthorName: String = "",
     val gitAuthorEmail: String = "",
@@ -45,6 +45,9 @@ data class Settings(
     val chatProvider: String = "",
     val chatModel: String = "",
     val voiceLanguage: String = "auto",      // v1.2: auto (follow app language) | fa | en
+    val stepDetails: Boolean = false,        // v1.2: agent runs expanded (live step list) instead of the quiet one-line view
+    val showMsgTokens: Boolean = false,      // v1.2: token counters under each message
+    val bgTipDismissed: Boolean = false,     // v1.2: "keep running in background" tip in chat dismissed
 )
 
 /** Plain (non-secret) settings. */
@@ -57,7 +60,8 @@ class SettingsStore(context: Context) {
         theme = prefs.getString("theme", "dark")!!,
         language = prefs.getString("language", "system")!!,
         autoApprove = prefs.getBoolean("autoApprove", false),
-        maxSteps = prefs.getInt("maxSteps", 25),
+        // v1.2: default 50 steps; the old default 25 (stored by any settings change) is raised once
+        maxSteps = prefs.getInt("maxSteps", 50).let { if (it == 25 && !prefs.getBoolean("maxSteps_v12", false)) 50 else it },
         contextTokens = prefs.getInt("contextTokens", 60000),
         gitAuthorName = prefs.getString("gitAuthorName", "")!!,
         gitAuthorEmail = prefs.getString("gitAuthorEmail", "")!!,
@@ -81,6 +85,9 @@ class SettingsStore(context: Context) {
         chatProvider = prefs.getString("chatProvider", "")!!,
         chatModel = prefs.getString("chatModel", "")!!,
         voiceLanguage = prefs.getString("voiceLanguage", "auto")!!,
+        stepDetails = prefs.getBoolean("stepDetails", false),
+        showMsgTokens = prefs.getBoolean("showMsgTokens", false),
+        bgTipDismissed = prefs.getBoolean("bgTipDismissed", false),
     )
 
     fun update(f: (Settings) -> Settings) {
@@ -112,6 +119,10 @@ class SettingsStore(context: Context) {
             .putString("chatProvider", n.chatProvider)
             .putString("chatModel", n.chatModel)
             .putString("voiceLanguage", n.voiceLanguage)
+            .putBoolean("stepDetails", n.stepDetails)
+            .putBoolean("showMsgTokens", n.showMsgTokens)
+            .putBoolean("bgTipDismissed", n.bgTipDismissed)
+            .putBoolean("maxSteps_v12", true)
             .apply()
         _state.value = n
     }
