@@ -104,3 +104,13 @@ java -jar $BT/lib/apksigner.jar verify --verbose --print-certs dist/PocketAgent-
 - Vector drawables (brand marks, adaptive icon) were previewed with a small converter `/workspace/tools/vd2svg.py` (VectorDrawable → SVG → PNG via cairosvg); previews: `work/pocketagent-v1.1-icon-preview.png`, `work/pocketagent-v1.1-brand-marks.png`.
 - Kotlin gotcha hit: `a ?: b == "x"` parses as `(a ?: b) == "x"` (elvis binds tighter than ==) — caught by the keep_running unit test.
 - Commands: `nohup setsid /workspace/tools/build.sh testReleaseUnitTest assembleRelease &` → `cp app/build/outputs/apk/release/app-release.apk dist/PocketAgent-v1.1.apk`.
+
+## 12. v1.2 part 1 notes (UI polish)
+- Room schema v3 (`app/schemas/.../3.json`): `chats.pinned INTEGER NOT NULL DEFAULT 0`, `AppDatabase.MIGRATION_2_3` (SQL in `MIGRATION_2_3_SQL`).
+  `MigrationTest` (testImplementation `org.xerial:sqlite-jdbc:3.45.3.0`) builds a v2 DB from `2.json`, runs the migration SQL and compares
+  tables/columns/defaults/FKs/indices with a fresh DB from `3.json` — no manual sqlite3 check needed any more.
+- Line icons: `tools/gen_icons.py` writes `res/drawable/ic_line_*.xml` (Lucide-style geometry, ISC; stroke 1.8, tinted at use site).
+- Strings still come from `tools/gen_strings.py` (Persian default + `values-en`).
+- Sandbox toolchain was rebuilt from scratch for this part (no /workspace/tools): Temurin 17 aarch64, cmdline-tools + platform 34 + build-tools 34.0.0,
+  arm64 aapt2 override, local proxy forwarder; the TLS-intercepting gateway CA had to be imported into the JDK `cacerts` for Gradle downloads.
+  Local builds were signed with a throwaway key (not the release key).
