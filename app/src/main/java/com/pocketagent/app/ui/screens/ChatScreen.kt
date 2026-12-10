@@ -27,9 +27,13 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
@@ -115,12 +119,19 @@ fun ChatScreen(nav: NavController, chatId: Long) {
     val visible = remember(messages) { messages.filter { !(it.role == "assistant" && it.content.isBlank()) } }
     val byId = remember(visible) { visible.associateBy { it.id } }
     val segments = remember(visible) { ChatTimeline.segments(visible.map { it.toRunMsg() }) }
+    // v1.3.2: a Termux problem shows only as a compact banner under the run whose command (from THIS chat) failed
+    val termuxBanner by app.exec.banner.collectAsStateWithLifecycle()
+    val bannerAnchor = remember(segments) {
+        com.pocketagent.app.termux.TermuxBanner.anchor(segments.map { seg -> if (seg is ChatTimeline.Run) seg.msgs.map { it.toolName } else emptyList() })
+    }
     val liveCmds by app.agent.liveCommand.collectAsStateWithLifecycle()
     val waitMap by app.agent.approvalWait.collectAsStateWithLifecycle()
     val s by app.settings.state.collectAsStateWithLifecycle()
-    LaunchedEffect(segments.size, visible.size, streamText?.length, agentStatus, subs.size) {
-        val total = segments.size
-        if (total > 0) { if (streamText != null) listState.scrollToItem(total - 1) else listState.animateScrollToItem(total - 1) }
+    // v1.3.2: also follows the working row and the keyboard opening
+    val imeBottom = WindowInsets.ime.getBottom(androidx.compose.ui.platform.LocalDensity.current)
+    LaunchedEffect(segments.size, visible.size, streamText?.length, agentStatus, subs.size, isRunning, imeBottom > 0) {
+        val last = com.pocketagent.app.util.WorkingRow.lastIndex(segments.size, isRunning, visible.isEmpty() && !isRunning)
+        if (last >= 0) { if (streamText != null) listState.scrollToItem(last) else listState.animateScrollToItem(last) }
     }
     val provider = providers.firstOrNull { it.id == c?.providerId }
 
@@ -225,10 +236,18 @@ fun ChatScreen(nav: NavController, chatId: Long) {
                                     onContinue = if (last && StepLimit.canContinue(seg.msgs, isRunning)) ({ app.agent.continueRun(chatId) }) else null,
                                     answer = { m -> msgRow(m) },
                                     onRetry = if (last && !isRunning) ({ app.agent.continueRun(chatId) }) else null)
-                                if (liveNow && subs.isNotEmpty()) SubagentsCard(subs)
+                                if (liveNow && subs.isNotEmpty()) SubagentsCard(chatId, subs)
+                                if (bannerAnchor >= 0 && seg === segments.getOrNull(bannerAnchor))
+                                    com.pocketagent.app.termux.TermuxBanner.visible(termuxBanner, chatId, general, true)?.let { iss ->
+                                        com.pocketagent.app.ui.components.TermuxChatBanner(iss, onDismiss = { app.exec.dismissBanner(chatId, iss) })
+                                    }
                             }
                         }
                     }
+                }
+                // v1.3.2: persistent working row while the run is active (state-driven; hidden only when the run ends/stops)
+                if (com.pocketagent.app.util.WorkingRow.visible(isRunning)) item(key = "working-row") {
+                    WorkingRowView(agentStatus, visible.lastOrNull { it.role == "user" }?.createdAt)
                 }
             }
             // editor selection chip (attachments live inside the composer)
@@ -255,18 +274,15 @@ fun ChatScreen(nav: NavController, chatId: Long) {
                 }
             }
             confirmReq?.takeIf { it.chatId == chatId }?.let { ConfirmRequestCard(it, Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) }
-            // Termux problem seen in a run (allow-external-apps / error 2…): guide card with the one-line fix
-            val termuxIssue by app.exec.termuxIssue.collectAsStateWithLifecycle()
-            if (!general && termuxIssue != null) TermuxFixCard(termuxIssue!!, Modifier.padding(horizontal = 12.dp, vertical = 4.dp), onDismiss = { app.exec.termuxIssue.value = null })
+            // v1.3.2: no proactive Termux card above the composer (problems show as a banner under the failed run)
             // first agent run: suggest letting the app keep working in the background
-            else if (!general && isRunning && !s.bgTipDismissed) BackgroundTipCard(Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
+            if (!general && isRunning && !s.bgTipDismissed) BackgroundTipCard(Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
             if (selecting) SelectionActions(enabled = selectedIds.isNotEmpty(), onCopy = { copyText(selectedText()); exitSelection() }, onShare = { shareText(selectedText()) })
             else Composer(
                 input = input, onInput = { input = it }, general = general, isRunning = isRunning, canSend = atts.canSend(input.text) && providers.isNotEmpty(),
                 preparing = atts.preparing, attachments = atts, voice = voice,
                 providerLabel = provider?.name ?: stringResource(R.string.no_provider), providerBrand = brandIcon(provider?.type), model = c?.model ?: "",
                 mode = c?.mode ?: "agent", onModel = { showModelPicker = true },
-                effort = c?.let { ch -> provider?.let { pr -> com.pocketagent.app.llm.Effort.of(ch.effort).takeIf { com.pocketagent.app.llm.EffortMap.levels(pr, ch.model?.ifBlank { null } ?: pr.model).isNotEmpty() } } },
                 onMode = { m -> c?.let { scope.launch { dao.updateChat(it.copy(mode = m)) } } },
                 onMention = { val t = input.text + (if (input.text.isEmpty() || input.text.endsWith(" ")) "@" else " @"); input = TextFieldValue(t, TextRange(t.length)) },
                 onStop = { app.agent.stop(chatId) },
@@ -348,14 +364,68 @@ fun mentionSuggestions(token: String?, files: List<String>, dirs: List<String>):
     }
 }
 
+/** v1.3.2: animated dots + current step + elapsed time, shown at the bottom of the chat while the run is active. */
 @Composable
-private fun SubagentsCard(subs: List<com.pocketagent.app.agent.SubProgress>) {
-    Surface(color = MaterialTheme.colorScheme.secondaryContainer, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text("🤖 " + stringResource(R.string.subagents), style = MaterialTheme.typography.labelLarge)
-            subs.forEach { s ->
-                val icon = when (s.state) { "done" -> "✓"; "error" -> "⚠"; "queued" -> "…"; else -> "●" }
-                Text("$icon [${s.mode}] ${s.task.take(80)}  · ${s.steps} · ${s.status}", style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+private fun WorkingRowView(status: String?, startedAt: Long?) {
+    val lang = com.pocketagent.app.ui.components.uiLang()
+    val start = remember(startedAt) { startedAt ?: System.currentTimeMillis() }
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) { while (true) { now = System.currentTimeMillis(); kotlinx.coroutines.delay(1000) } }
+    val t = rememberInfiniteTransition(label = "work")
+    val a by t.animateFloat(0.25f, 1f, infiniteRepeatable(tween(700), RepeatMode.Reverse), label = "a")
+    val cs = MaterialTheme.colorScheme
+    Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+            repeat(3) { i -> Box(Modifier.size(5.dp).alpha(if (i == 1) a else 1.25f - a).clip(CircleShape).background(cs.primary)) }
+        }
+        Spacer(Modifier.width(10.dp))
+        Text(com.pocketagent.app.util.WorkingRow.text(status, lang, now - start), style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant,
+            maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+/**
+ * v1.3.2: sub-agents as ONE collapsible line under the run (count + a status dot per sub-agent + chevron), collapsed by
+ * default, expand state saved per chat. Rows show a short title ([SubTitles]); tapping a row shows its full task.
+ */
+@Composable
+private fun SubagentsCard(chatId: Long, subs: List<com.pocketagent.app.agent.SubProgress>) {
+    val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences("chat_ui", android.content.Context.MODE_PRIVATE) }
+    var expanded by remember(chatId) { mutableStateOf(prefs.getBoolean("subs_expanded_$chatId", false)) }
+    var openId by remember { mutableStateOf<String?>(null) }
+    val cs = MaterialTheme.colorScheme
+    val titles = remember(subs.map { it.id to it.title }) { com.pocketagent.app.util.SubTitles.forAll(subs.map { it.task to it.title }) }
+    fun dot(state: String) = when (state) { "done" -> Color(0xFF3DDC97); "error" -> cs.error; "queued" -> cs.outline; else -> cs.primary }
+    val rot by androidx.compose.animation.core.animateFloatAsState(if (expanded) 180f else 0f, label = "subs")
+    Column(Modifier.fillMaxWidth()) {
+        Row(Modifier.clip(RoundedCornerShape(50)).clickable {
+            expanded = !expanded; prefs.edit().putBoolean("subs_expanded_$chatId", expanded).apply()
+        }.padding(horizontal = 6.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("🤖", fontSize = 13.sp)
+            Spacer(Modifier.width(6.dp))
+            Text(stringResource(R.string.subagents) + " · " + subs.count { it.state == "done" } + "/" + subs.size, style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
+            Spacer(Modifier.width(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) { subs.forEach { Box(Modifier.size(6.dp).clip(CircleShape).background(dot(it.state))) } }
+            Spacer(Modifier.width(4.dp))
+            Icon(Icons.Default.KeyboardArrowDown, null, Modifier.size(18.dp).rotate(rot), tint = cs.onSurfaceVariant)
+        }
+        androidx.compose.animation.AnimatedVisibility(expanded) {
+            Column(Modifier.fillMaxWidth().padding(start = 8.dp, end = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                subs.forEachIndexed { i, s ->
+                    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable { openId = if (openId == s.id) null else s.id }.padding(horizontal = 6.dp, vertical = 4.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(Modifier.size(7.dp).clip(CircleShape).background(dot(s.state)))
+                            Spacer(Modifier.width(8.dp))
+                            Text(titles.getOrElse(i) { s.task.take(40) }, style = MaterialTheme.typography.bodySmall.forContent(titles.getOrElse(i) { "" }), maxLines = 1,
+                                overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                            Text(" · ${s.steps}" + (if (s.state == "running") " · " + statusLabel(s.status.ifBlank { null }) else ""), style = MaterialTheme.typography.labelSmall,
+                                color = cs.onSurfaceVariant, maxLines = 1)
+                        }
+                        if (openId == s.id) Text(s.task, style = MaterialTheme.typography.bodySmall.forContent(s.task), color = cs.onSurfaceVariant,
+                            modifier = Modifier.padding(start = 15.dp, top = 2.dp))
+                    }
+                }
             }
         }
     }
@@ -511,7 +581,6 @@ private fun Composer(
     providerLabel: String, providerBrand: Int?, model: String, mode: String,
     onModel: () -> Unit, onMode: (String) -> Unit, onMention: () -> Unit,
     onStop: () -> Unit, onSend: () -> Unit, placeholder: String? = null,
-    effort: com.pocketagent.app.llm.Effort? = null,
 ) {
     val g = LocalGlass.current
     var attachMenu by remember { mutableStateOf(false) }
@@ -534,11 +603,7 @@ private fun Composer(
             }
             Spacer(Modifier.width(6.dp))
             ModelChip(model.ifBlank { null }?.let { ModelNames.short(it) } ?: providerLabel, providerBrand, onModel, Modifier.weight(1f, fill = false))
-            // v1.3: effort chip (null = model has no effort control); hidden at Medium next to the mode chip where space is tight
-            if (effort != null && (general || effort != com.pocketagent.app.llm.Effort.MEDIUM)) {
-                Spacer(Modifier.width(6.dp))
-                EffortChip(effort, onModel)
-            }
+            // v1.3.2: no effort chip in the composer (Effort lives in the model sheet)
             if (!general) {
                 Spacer(Modifier.width(6.dp))
                 Box {
@@ -798,17 +863,3 @@ private fun EffortBadge(text: String, color: Color, alpha: Float) {
         modifier = Modifier.clip(RoundedCornerShape(6.dp)).background(color.copy(alpha = 0.14f * alpha)).padding(horizontal = 6.dp, vertical = 2.dp))
 }
 
-/** v1.3: small effort chip next to the model chip in the composer; opens the model picker. */
-@Composable
-fun EffortChip(e: com.pocketagent.app.llm.Effort, onClick: () -> Unit) {
-    val g = LocalGlass.current
-    val amber = e == com.pocketagent.app.llm.Effort.MAX
-    val desc = stringResource(R.string.effort_title) + ": " + effortLabel(e)
-    Row(Modifier.clip(CircleShape).background(if (amber) Color(0x29F5A524) else g.cardStrong).clickable(onClick = onClick)
-        .semanticsDesc(desc).padding(horizontal = 9.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(effortLabel(e), style = MaterialTheme.typography.labelMedium, maxLines = 1,
-            color = if (amber) Color(0xFFF5A524) else MaterialTheme.colorScheme.onSurfaceVariant)
-    }
-}
-
-private fun Modifier.semanticsDesc(d: String) = this.semantics { contentDescription = d }

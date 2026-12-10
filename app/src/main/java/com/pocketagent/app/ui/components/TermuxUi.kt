@@ -62,11 +62,67 @@ fun CopyCommand(cmd: String) {
     }
 }
 
+/** Short (one-line) title of a Termux problem. */
+fun termuxIssueTitle(issue: TermuxIssue): Int = when (issue) {
+    TermuxIssue.ALLOW_EXTERNAL_APPS -> R.string.tx_issue_props
+    TermuxIssue.PERMISSION -> R.string.tx_issue_perm
+    TermuxIssue.NOT_INSTALLED -> R.string.tx_issue_missing
+    TermuxIssue.NOT_STARTED -> R.string.tx_issue_not_started
+    TermuxIssue.STORAGE -> R.string.tx_issue_storage
+    TermuxIssue.NOT_RUNNING -> R.string.tx_issue_not_running
+    TermuxIssue.NOT_BOOTSTRAPPED -> R.string.tx_issue_bootstrap
+}
+
+/**
+ * v1.3.2: Termux storage fix — runs `termux-setup-storage` in a visible Termux session (RUN_COMMAND background=false) so
+ * Android shows Termux's "Files and media" dialog; if that cannot start, copies the command and opens Termux.
+ */
+fun startTermuxStorageSetup(context: android.content.Context) {
+    val err = PocketAgentApp.instance.termux.runSetupStorage()
+    if (err != null) {
+        (context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager)
+            ?.setPrimaryClip(android.content.ClipData.newPlainText("termux", TermuxIssues.STORAGE_CMD))
+        context.packageManager.getLaunchIntentForPackage(TermuxRunner.PKG)?.let { runCatching { context.startActivity(it.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) } }
+        Toast.makeText(context, R.string.tx_storage_cmd_copied, Toast.LENGTH_LONG).show()
+    }
+}
+
+/** Termux's app-info page (Permissions → Files and media → Allow). */
+fun openTermuxAppInfo(context: android.content.Context) {
+    runCatching { context.startActivity(BackgroundHelper.appDetails(TermuxRunner.PKG).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) }
+}
+
+/**
+ * v1.3.2: compact one-line chat banner (icon + short text + Fix + ×) attached to the run whose command failed; Fix opens a
+ * bottom sheet with the full steps (and, only for "Termux never answered", the battery tip).
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun TermuxChatBanner(issue: TermuxIssue, onDismiss: () -> Unit, modifier: Modifier = Modifier) {
+    var sheet by remember { mutableStateOf(false) }
+    val cs = MaterialTheme.colorScheme
+    Row(modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(cs.error.copy(alpha = 0.10f)).clickable { sheet = true }
+        .padding(start = 10.dp, end = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+        Icon(painterResource(R.drawable.ic_line_alert), null, Modifier.size(15.dp), tint = cs.error)
+        Spacer(Modifier.width(8.dp))
+        Text(stringResource(termuxIssueTitle(issue)), style = MaterialTheme.typography.bodySmall, maxLines = 1,
+            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        TextButton(onClick = { sheet = true }, contentPadding = PaddingValues(horizontal = 8.dp)) { Text(stringResource(R.string.tx_fix), fontSize = 12.sp) }
+        IconButton(onClick = onDismiss, modifier = Modifier.size(30.dp)) { Icon(Icons.Default.Close, stringResource(R.string.close), Modifier.size(15.dp)) }
+    }
+    if (sheet) ModalBottomSheet(onDismissRequest = { sheet = false }) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 14.dp).padding(bottom = 24.dp)) {
+            TermuxFixCard(issue, showBatteryTip = true)
+        }
+    }
+}
+
 /** Guide card for a recognized Termux RUN_COMMAND problem, with the exact fix. */
 @Composable
-fun TermuxFixCard(issue: TermuxIssue, modifier: Modifier = Modifier, onDismiss: (() -> Unit)? = null) {
+fun TermuxFixCard(issue: TermuxIssue, modifier: Modifier = Modifier, onDismiss: (() -> Unit)? = null, showBatteryTip: Boolean = true) {
     val context = LocalContext.current
     val app = PocketAgentApp.instance
+    val settingsState by app.settings.state.collectAsStateWithLifecycle()
     val reqPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok -> if (ok) onDismiss?.invoke() }
     val cs = MaterialTheme.colorScheme
     GlassCard(modifier.fillMaxWidth(), radius = 16.dp) {
@@ -74,16 +130,7 @@ fun TermuxFixCard(issue: TermuxIssue, modifier: Modifier = Modifier, onDismiss: 
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(painterResource(R.drawable.ic_line_alert), null, Modifier.size(18.dp), tint = cs.error)
                 Spacer(Modifier.width(8.dp))
-                Text(stringResource(when (issue) {
-                    TermuxIssue.ALLOW_EXTERNAL_APPS -> R.string.tx_issue_props
-                    TermuxIssue.PERMISSION -> R.string.tx_issue_perm
-                    TermuxIssue.NOT_INSTALLED -> R.string.tx_issue_missing
-                    TermuxIssue.NOT_STARTED -> R.string.tx_issue_not_started
-                    TermuxIssue.STORAGE -> R.string.tx_issue_storage
-                    TermuxIssue.NOT_RUNNING -> R.string.tx_issue_not_running
-                    TermuxIssue.NOT_BOOTSTRAPPED -> R.string.tx_issue_bootstrap
-                    TermuxIssue.ALL_FILES_ACCESS -> R.string.tx_issue_all_files
-                }), style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                Text(stringResource(termuxIssueTitle(issue)), style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
                 if (onDismiss != null) IconButton(onClick = onDismiss, modifier = Modifier.size(28.dp)) { Icon(Icons.Default.Close, stringResource(R.string.close), Modifier.size(16.dp)) }
             }
             when (issue) {
@@ -92,10 +139,10 @@ fun TermuxFixCard(issue: TermuxIssue, modifier: Modifier = Modifier, onDismiss: 
                     CopyCommand(TermuxIssues.FIX_CMD)
                 }
                 TermuxIssue.STORAGE -> {
-                    Text(stringResource(R.string.tx_fix_storage_body2), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                    Text(stringResource(R.string.tx_fix_storage_body3), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                     CopyCommand(TermuxIssues.STORAGE_CMD)
+                    Text(stringResource(R.string.tx_fix_storage_alt), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                 }
-                TermuxIssue.ALL_FILES_ACCESS -> Text(stringResource(R.string.tx_fix_all_files_body), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                 TermuxIssue.PERMISSION -> Text(stringResource(R.string.termux_perm_desc), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                 TermuxIssue.NOT_INSTALLED -> Text(stringResource(R.string.termux_missing), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                 TermuxIssue.NOT_RUNNING -> Text(stringResource(R.string.tx_fix_not_running_body), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
@@ -108,9 +155,13 @@ fun TermuxFixCard(issue: TermuxIssue, modifier: Modifier = Modifier, onDismiss: 
                         PillButton(stringResource(R.string.tx_app_info), { runCatching { context.startActivity(BackgroundHelper.appDetails(context.packageName).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) } }, small = true)
                     }
                     TermuxIssue.NOT_INSTALLED -> PillButton("F-Droid ↗", { openUrl(context, com.pocketagent.app.exec.TermuxCheck.FDROID_URL) }, style = PillStyle.PRIMARY, small = true)
-                    TermuxIssue.ALL_FILES_ACCESS, TermuxIssue.STORAGE -> {
-                        PillButton(stringResource(R.string.tx_open_all_files), { openTermuxAllFilesAccess(context) }, style = PillStyle.PRIMARY, small = true)
-                        PillButton(stringResource(R.string.open_termux), { context.packageManager.getLaunchIntentForPackage(TermuxRunner.PKG)?.let { runCatching { context.startActivity(it) } } }, small = true)
+                    TermuxIssue.STORAGE -> {
+                        PillButton(stringResource(R.string.open_termux), { startTermuxStorageSetup(context) }, style = PillStyle.PRIMARY, small = true)
+                        PillButton(stringResource(R.string.tx_copy_command), {
+                            (context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager)
+                                ?.setPrimaryClip(android.content.ClipData.newPlainText("termux", TermuxIssues.STORAGE_CMD))
+                            Toast.makeText(context, R.string.copied, Toast.LENGTH_SHORT).show()
+                        }, small = true)
                     }
                     else -> PillButton(stringResource(R.string.open_termux), { context.packageManager.getLaunchIntentForPackage(TermuxRunner.PKG)?.let { context.startActivity(it) } }, style = PillStyle.PRIMARY, small = true)
                 }
@@ -118,7 +169,11 @@ fun TermuxFixCard(issue: TermuxIssue, modifier: Modifier = Modifier, onDismiss: 
                     app.agent.background { val r = app.exec.testTermux(); if (r.error == null) app.exec.termuxIssue.value = null }
                 }, small = true)
             }
-            if (issue == TermuxIssue.NOT_STARTED || issue == TermuxIssue.NOT_RUNNING || BackgroundHelper.isXiaomi) XiaomiTermuxTip()
+            if (issue == TermuxIssue.STORAGE) TextButton(onClick = { openTermuxAppInfo(context) }, contentPadding = PaddingValues(horizontal = 4.dp)) {
+                Text(stringResource(R.string.tx_termux_app_settings), fontSize = 12.sp)
+            }
+            // v1.3.2: battery tip only when Termux never answered / never started the command (never for storage), until "Already done"
+            if (showBatteryTip && com.pocketagent.app.termux.TermuxBanner.showBatteryTip(issue, settingsState.termuxBatteryTipDone)) XiaomiTermuxTip()
         }
     }
 }
@@ -131,7 +186,11 @@ fun XiaomiTermuxTip() {
         verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text("🔋 " + stringResource(R.string.tx_xiaomi_title, BackgroundHelper.romLabel ?: "MIUI / HyperOS"), style = MaterialTheme.typography.labelLarge)
         Text(stringResource(R.string.tx_xiaomi_body), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        PillButton(stringResource(R.string.tx_xiaomi_open), { BackgroundHelper.openAppBattery(context, TermuxRunner.PKG, "Termux") }, small = true)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            PillButton(stringResource(R.string.tx_xiaomi_open), { BackgroundHelper.openAppBattery(context, TermuxRunner.PKG, "Termux") }, small = true)
+            // v1.3.2: Android can't read another app's HyperOS battery setting, so the user confirms it once
+            TextButton(onClick = { PocketAgentApp.instance.settings.update { it.copy(termuxBatteryTipDone = true) } }) { Text(stringResource(R.string.tx_battery_done), fontSize = 12.sp) }
+        }
     }
 }
 
@@ -248,7 +307,8 @@ fun BackgroundSettingsContent() {
             StatusDot(notif, stringResource(if (notif) R.string.bg_notif_ok else R.string.bg_notif_off))
             if (!notif && Build.VERSION.SDK_INT >= 33) { Spacer(Modifier.height(8.dp)); PillButton(stringResource(R.string.grant), { reqNotif.launch(Manifest.permission.POST_NOTIFICATIONS) }, style = PillStyle.PRIMARY, small = true) }
         }
-        if (com.pocketagent.app.PocketAgentApp.instance.termux.isInstalled()) GlassCard(Modifier.fillMaxWidth(), padding = PaddingValues(16.dp)) { XiaomiTermuxTip() }
+        if (com.pocketagent.app.PocketAgentApp.instance.termux.isInstalled() && !com.pocketagent.app.PocketAgentApp.instance.settings.state.collectAsStateWithLifecycle().value.termuxBatteryTipDone)
+            GlassCard(Modifier.fillMaxWidth(), padding = PaddingValues(16.dp)) { XiaomiTermuxTip() }
     }
     if (explain) AlertDialog(onDismissRequest = { explain = false }, title = { Text(stringResource(R.string.bg_battery_title)) },
         text = { Text(stringResource(R.string.bg_battery_explain)) },
@@ -272,10 +332,12 @@ fun TermuxDoctorCard(onRunCheck: () -> Unit, checking: Boolean, modifier: Modifi
     val issue by app.exec.termuxIssue.collectAsStateWithLifecycle()
     val s by app.settings.state.collectAsStateWithLifecycle()
     val st = remember(tick, s.termuxConnected) { app.exec.termuxStatus() }
-    val battery = remember(tick) { runCatching { BackgroundHelper.ignoringBatteryOptimizations(context, TermuxRunner.PKG) }.getOrNull() }
+    // v1.3.2: HyperOS "No restrictions" is not visible to other apps → never report ✗ from this read alone
+    val battery = remember(tick, s.termuxBatteryTipDone) { if (s.termuxBatteryTipDone) true else runCatching { BackgroundHelper.ignoringBatteryOptimizations(context, TermuxRunner.PKG) }.getOrNull()?.takeIf { it } }
+    val termuxStorage = remember(tick) { app.termux.storageGranted() }
     val overlay = remember(tick) { termuxOverlayAllowed(context) }
     val checks = com.pocketagent.app.termux.TermuxDoctor.evaluate(st.kind != com.pocketagent.app.exec.TermuxCheck.Kind.MISSING, st.kind == com.pocketagent.app.exec.TermuxCheck.Kind.PLAY_STORE,
-        st.permission, st.connected, issue, battery, overlay)
+        st.permission, st.connected, issue, battery, overlay, termuxStorage, storageNeeded = s.sharedStorage)
     val cs = MaterialTheme.colorScheme
     fun openTermux() { context.packageManager.getLaunchIntentForPackage(TermuxRunner.PKG)?.let { runCatching { context.startActivity(it) } } }
     fun termuxInfo() { runCatching { context.startActivity(BackgroundHelper.appDetails(TermuxRunner.PKG).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) } }
@@ -311,7 +373,7 @@ fun TermuxDoctorCard(onRunCheck: () -> Unit, checking: Boolean, modifier: Modifi
                             TextButton(onClick = { openTermux() }) { Text(stringResource(R.string.open_termux), fontSize = 12.sp) }
                         }
                         com.pocketagent.app.termux.TermuxDoctor.Check.BOOTSTRAP -> TextButton(onClick = { openTermux() }) { Text(stringResource(R.string.open_termux), fontSize = 12.sp) }
-                        com.pocketagent.app.termux.TermuxDoctor.Check.STORAGE -> TextButton(onClick = { openTermuxAllFilesAccess(context) }) { Text(stringResource(R.string.tx_fix), fontSize = 12.sp) }
+                        com.pocketagent.app.termux.TermuxDoctor.Check.STORAGE -> TextButton(onClick = { startTermuxStorageSetup(context) }) { Text(stringResource(R.string.tx_fix), fontSize = 12.sp) }
                         com.pocketagent.app.termux.TermuxDoctor.Check.BACKGROUND -> TextButton(onClick = { BackgroundHelper.openAppBattery(context, TermuxRunner.PKG, "Termux") }) { Text(stringResource(R.string.tx_fix), fontSize = 12.sp) }
                         com.pocketagent.app.termux.TermuxDoctor.Check.OVERLAY -> TextButton(onClick = { termuxInfo() }) { Text(stringResource(R.string.tx_fix), fontSize = 12.sp) }
                         else -> {}
@@ -321,16 +383,6 @@ fun TermuxDoctorCard(onRunCheck: () -> Unit, checking: Boolean, modifier: Modifi
             if (checks[com.pocketagent.app.termux.TermuxDoctor.Check.ALLOW_EXTERNAL_APPS] != true) CopyCommand(TermuxIssues.FIX_CMD)
         }
     }
-}
-
-/**
- * v1.3.1: opens Android's "All files access" page for Termux (Settings → Apps → Termux → Permissions → Files and media →
- * Allow management of all files); falls back to Termux's app-details page.
- */
-fun openTermuxAllFilesAccess(context: android.content.Context) {
-    val i = if (Build.VERSION.SDK_INT >= 30) android.content.Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, android.net.Uri.parse("package:" + TermuxRunner.PKG)) else null
-    val ok = i != null && runCatching { context.startActivity(i.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) }.isSuccess
-    if (!ok) runCatching { context.startActivity(BackgroundHelper.appDetails(TermuxRunner.PKG).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) }
 }
 
 /** Whether Termux may "display over other apps" (needed to start from the background on Android 10+); null if it cannot be read. */

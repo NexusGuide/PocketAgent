@@ -57,14 +57,25 @@ class ExecManager(private val context: Context, private val settings: SettingsSt
     /** Dev-tools installer (per-package progress); app-scoped so it survives leaving the screen. */
     val installer by lazy { ToolInstaller(this, File(context.filesDir, "tool_install.json")) }
 
-    /** Records (or clears) the Termux issue a result shows. */
-    fun noteTermuxResult(r: CmdResult?, output: String = "") {
+    /** v1.3.2: per-chat Termux banners (shown only after a command from that chat failed) + persisted dismissals. */
+    private val bannerPrefs = context.getSharedPreferences("termux_banner", Context.MODE_PRIVATE)
+    val banner = MutableStateFlow(com.pocketagent.app.termux.TermuxBanner.State(dismissed = com.pocketagent.app.termux.TermuxBanner.decodeDismissed(bannerPrefs.getStringSet("dismissed", null))))
+    private fun setBanner(n: com.pocketagent.app.termux.TermuxBanner.State) {
+        if (n.dismissed != banner.value.dismissed) bannerPrefs.edit().putStringSet("dismissed", com.pocketagent.app.termux.TermuxBanner.encodeDismissed(n.dismissed)).apply()
+        banner.value = n
+    }
+    fun dismissBanner(chatId: Long, issue: com.pocketagent.app.termux.TermuxIssue) = setBanner(com.pocketagent.app.termux.TermuxBanner.dismiss(banner.value, chatId, issue))
+
+    /** Records (or clears) the Termux issue a result shows; [chatId] = the chat the command came from (null = not a chat). */
+    fun noteTermuxResult(r: CmdResult?, output: String = "", chatId: Long? = null) {
         if (r == null) return
         val issue = com.pocketagent.app.termux.TermuxIssues.detect(r.error, if (r.error != null) r.stdout.takeLast(2000) + r.stderr.takeLast(2000) + output.takeLast(2000) else null)
-            // v1.3.1: a command that ran but failed on shared storage (EPERM) → Termux needs "All files access"
+            // a command that ran but failed on shared storage (EPERM / EACCES) → Termux needs its storage permission
             ?: if (r.error == null && r.exitCode != null && r.exitCode != 0) com.pocketagent.app.termux.TermuxIssues.detectStorage(r.stdout.takeLast(4000) + "\n" + r.stderr.takeLast(2000) + "\n" + output.takeLast(4000)) else null
+        val success = issue == null && r.error == null && r.exitCode != null
         if (issue != null) termuxIssue.value = issue
-        else if (r.error == null && r.exitCode != null) termuxIssue.value = null
+        else if (success) termuxIssue.value = null
+        setBanner(com.pocketagent.app.termux.TermuxBanner.onRun(banner.value, chatId, issue, success))
     }
 
     fun output(id: String): String = buffers[id]?.toString() ?: ""
@@ -142,7 +153,7 @@ class ExecManager(private val context: Context, private val settings: SettingsSt
      * keepRunning: no timeout; returns after [detachAfterSec] with the output so far while the process keeps running.
      */
     suspend fun run(project: String?, cmd: String, cwdHost: File?, timeoutSec: Int, keepRunning: Boolean = false, source: String = "user",
-                    engine: EngineKind? = activeEngine(), detachAfterSec: Int = 15, onStart: (String) -> Unit = {}, onChunk: (String) -> Unit = {}): Pair<String, CmdResult> {
+                    engine: EngineKind? = activeEngine(), detachAfterSec: Int = 15, chatId: Long? = null, onStart: (String) -> Unit = {}, onChunk: (String) -> Unit = {}): Pair<String, CmdResult> {
         val id = UUID.randomUUID().toString().take(8)
         val started = System.currentTimeMillis()
         val info = RunInfo(id, project, cmd, engine, source, keepRunning)
@@ -165,7 +176,7 @@ class ExecManager(private val context: Context, private val settings: SettingsSt
             val r = if (t == null) job.getCompleted() else null
             val state = when { cancel.isCompleted && r?.error?.startsWith("Timed out") != true -> "cancelled"; r == null -> "failed"; r.error?.startsWith("Timed out") == true -> "timeout"; r.ok -> "done"; else -> "failed" }
             runs.update { l -> l.map { if (it.id == id) it.copy(state = state, exitCode = r?.exitCode, error = r?.error ?: t?.message) else it } }
-            if (engine == EngineKind.TERMUX && state != "cancelled") noteTermuxResult(r, buf.toString().takeLast(6000))
+            if (engine == EngineKind.TERMUX && state != "cancelled") noteTermuxResult(r, buf.toString().takeLast(6000), chatId)
             cancels.remove(id); tick.value = tick.value + 1
         }
         if (keepRunning) {
@@ -193,8 +204,9 @@ class ExecManager(private val context: Context, private val settings: SettingsSt
         if (!termux.hasPermission()) return CmdResult("", "", null, com.pocketagent.app.termux.TermuxIssues.M_PERMISSION + " Permission com.termux.permission.RUN_COMMAND not granted (Settings → Execution).")
         val cwdT = if (cwdHost == null) TermuxRunner.HOME else PathMapper.toTermux(cwdHost.absolutePath)
             ?: return CmdResult("", "", null, "This project is in app-private storage that Termux cannot read. Settings → Execution → Project folder → Move projects to the shared folder, then retry.")
-        // v1.3.1: the result PendingIntent is the primary channel; the shared-folder log is an opt-in legacy fallback
-        return if (settings.state.value.termuxSharedIpc && termuxStreamingPossible()) runTermuxShared(id, cmd, cwdT, timeoutSec, keep, cancel, emit)
+        // v1.3.1: the result PendingIntent is the primary channel; the shared-folder log is an opt-in legacy fallback.
+        // v1.3.2: plain commands (no project folder) never use it, so they never need storage access.
+        return if (com.pocketagent.app.termux.TermuxStorage.useSharedChannel(settings.state.value.termuxSharedIpc, cwdHost != null, termuxStreamingPossible())) runTermuxShared(id, cmd, cwdT, timeoutSec, keep, cancel, emit)
             else runTermuxHome(id, cmd, cwdT, timeoutSec, keep, cancel, emit)
     }
 
@@ -284,7 +296,7 @@ class ExecManager(private val context: Context, private val settings: SettingsSt
         result!!
     }
 
-    /** Legacy (≤ v1.3) channel: output tailed from the shared folder; needs Termux "All files access" on Android 11+. */
+    /** Legacy (≤ v1.3) channel: output tailed from the shared folder; needs Termux's storage permission (termux-setup-storage). */
     private suspend fun runTermuxShared(id: String, cmd: String, cwdT: String, timeoutSec: Int, keep: Boolean, cancel: CompletableDeferred<Unit>, emit: (String) -> Unit): CmdResult {
         val hostDir = File(runRoot, id).apply { mkdirs() }
         val tDir = PathMapper.toTermux(hostDir.absolutePath)!!
@@ -315,7 +327,7 @@ class ExecManager(private val context: Context, private val settings: SettingsSt
                     } else if (!started && System.currentTimeMillis() - answeredAt > 3000) {
                         // Termux ran our wrapper but nothing reached the shared folder → it cannot write there
                         result = CmdResult("", "", r?.exitCode, com.pocketagent.app.termux.TermuxIssues.M_NO_OUTPUT +
-                            " Termux ran the command but its output never reached the shared folder (${hostDir.absolutePath}). Termux needs \"All files access\" (Settings → Apps → Termux → Permissions → Files and media → Allow management of all files)." +
+                            " Termux ran the command but its output never reached the shared folder (${hostDir.absolutePath}). Termux needs its storage permission: open Termux, run termux-setup-storage and tap Allow (or Settings → Apps → Termux → Permissions → Files permission / Files and media → Allow)." +
                             ((r?.stderr.orEmpty() + "\n" + r?.stdout.orEmpty()).trim().takeIf { it.isNotEmpty() }?.let { "\n" + it.take(1500) } ?: ""))
                     }
                 }

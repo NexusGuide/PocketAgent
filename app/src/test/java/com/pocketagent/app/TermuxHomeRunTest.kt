@@ -21,9 +21,9 @@ class TermuxHomeRunTest {
         "mv: cannot stat '/storage/emulated/0/PocketAgent/.run/6449434f/exit.tmp': No such file or directory"
 
     @Test fun devicePermErrorIsAllFilesAccessNotBootstrap() {
-        assertEquals(TermuxIssue.ALL_FILES_ACCESS, TermuxIssues.detect(deviceError))
-        assertEquals(TermuxIssue.ALL_FILES_ACCESS, TermuxIssues.detect("✗ $deviceError"))
-        assertEquals(TermuxIssue.ALL_FILES_ACCESS, TermuxIssues.detect(null, deviceError))
+        assertEquals(TermuxIssue.STORAGE, TermuxIssues.detect(deviceError))
+        assertEquals(TermuxIssue.STORAGE, TermuxIssues.detect("✗ $deviceError"))
+        assertEquals(TermuxIssue.STORAGE, TermuxIssues.detect(null, deviceError))
         assertNotEquals(TermuxIssue.NOT_BOOTSTRAPPED, TermuxIssues.detect(deviceError))
         assertTrue(TermuxIssues.bashRan(deviceError))
     }
@@ -38,14 +38,14 @@ class TermuxHomeRunTest {
     }
 
     @Test fun storageDetectionForCommandsThatRan() {
-        assertEquals(TermuxIssue.ALL_FILES_ACCESS, TermuxIssues.detectStorage("mkdir: cannot create directory '/storage/emulated/0/PocketAgent/projects/app/build': Operation not permitted"))
+        assertEquals(TermuxIssue.STORAGE, TermuxIssues.detectStorage("mkdir: cannot create directory '/storage/emulated/0/PocketAgent/projects/app/build': Operation not permitted"))
         assertEquals(TermuxIssue.STORAGE, TermuxIssues.detectStorage("ls: cannot open directory '/storage/emulated/0/PocketAgent/projects': Permission denied"))
         assertNull(TermuxIssues.detectStorage("ping: socket: Operation not permitted"))
         assertNull(TermuxIssues.detectStorage("BUILD FAILED"))
     }
 
     @Test fun doctorMarksBootstrapOkAndStorageBadOnEperm() {
-        val m = TermuxDoctor.evaluate(true, false, true, false, TermuxIssue.ALL_FILES_ACCESS, true, true)
+        val m = TermuxDoctor.evaluate(true, false, true, false, TermuxIssue.STORAGE, true, true)
         assertEquals(true, m[TermuxDoctor.Check.BOOTSTRAP]); assertEquals(true, m[TermuxDoctor.Check.ALLOW_EXTERNAL_APPS])
         assertEquals(false, m[TermuxDoctor.Check.STORAGE]); assertEquals(TermuxDoctor.Check.STORAGE, TermuxDoctor.firstProblem(m))
     }

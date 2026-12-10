@@ -15,7 +15,6 @@ import androidx.compose.animation.core.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.ui.unit.sp
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.asRequestBody
 import kotlinx.coroutines.launch
@@ -248,15 +247,13 @@ fun VoiceMicButton(voice: VoiceInput, currentText: () -> String) {
         val app = PocketAgentApp.instance
         val st by app.settings.state.collectAsStateWithLifecycle()
         val tag = VoiceLang.tag(st.voiceLanguage, st.language, Locale.getDefault().language)
-        // v1.3.1: long-press switches the dictation language فا ↔ EN (saved); a small badge shows the current one
+        // v1.3.1: long-press switches the dictation language فا ↔ EN (saved); v1.3.2: no badge — a toast confirms the switch
         Box(Modifier.size(36.dp).clip(CircleShape).combinedClickable(onClick = { voice.toggle(currentText()) }, onLongClick = {
             val next = VoiceLang.toggled(tag)
             app.settings.update { it.copy(voiceLanguage = next) }
             Toast.makeText(context, context.getString(R.string.voice_lang_now, if (next == "fa") "فارسی" else "English"), Toast.LENGTH_SHORT).show()
         }), contentAlignment = Alignment.Center) {
             Icon(painterResource(R.drawable.ic_line_mic), stringResource(R.string.voice_input), Modifier.size(19.dp), tint = MaterialTheme.colorScheme.onSurface)
-            androidx.compose.material3.Text(if (tag == VoiceLang.FA) "فا" else "EN", fontSize = 7.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.align(Alignment.BottomEnd))
         }
         return
     }

@@ -215,10 +215,20 @@ fun ExecutionScreen(nav: NavController) {
                         Switch(s.sharedStorage, { v -> app.settings.update { it.copy(sharedStorage = v) }; app.projects.refresh(); tick++ })
                     }
                     Ltr { Text(app.projects.sharedRoot.path + "\n→ ~/storage/shared/PocketAgent/projects", fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                    // v1.3.1: projects on shared storage are written by Termux during builds → Termux needs All files access
-                    if (s.sharedStorage && Build.VERSION.SDK_INT >= 30) {
-                        Text(stringResource(R.string.tx_all_files_hint), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        PillButton(stringResource(R.string.tx_open_all_files), { com.pocketagent.app.ui.components.openTermuxAllFilesAccess(context) }, small = true)
+                    // v1.3.2: projects on shared storage are written by Termux → Termux needs its storage permission (termux-setup-storage);
+                    // shown only while Android does not report it granted
+                    val termuxStorage = remember(tick) { app.termux.storageGranted() }
+                    if (com.pocketagent.app.termux.TermuxStorage.needsStorageHint(s.sharedStorage, termuxStorage)) {
+                        Text(stringResource(R.string.tx_storage_hint), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            PillButton(stringResource(R.string.open_termux), { com.pocketagent.app.ui.components.startTermuxStorageSetup(context) }, style = PillStyle.PRIMARY, small = true)
+                            PillButton(stringResource(R.string.tx_copy_command), {
+                                (context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager)
+                                    ?.setPrimaryClip(android.content.ClipData.newPlainText("termux", com.pocketagent.app.termux.TermuxStorage.SETUP_CMD))
+                                Toast.makeText(context, R.string.copied, Toast.LENGTH_SHORT).show()
+                            }, small = true)
+                        }
+                        TextButton(onClick = { com.pocketagent.app.ui.components.openTermuxAppInfo(context) }) { Text(stringResource(R.string.tx_termux_app_settings), fontSize = 12.sp) }
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {

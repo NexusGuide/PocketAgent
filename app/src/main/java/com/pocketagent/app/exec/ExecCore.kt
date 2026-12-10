@@ -52,7 +52,7 @@ object CommandWrapper {
 
 /**
  * v1.3.1 device fix (Android 11+ scoped storage): Termux cannot write into a folder our app created on shared storage
- * unless Termux has "All files access", so the shared-folder log (above) fails with "Operation not permitted".
+ * unless Termux has its storage permission (termux-setup-storage; HyperOS: Permissions → Files permission), so the shared-folder log (above) fails with "Operation not permitted".
  * The primary channel is now RUN_COMMAND's result PendingIntent, which needs no storage at all:
  *  - the command's log lives in Termux's own home ([HOME_RUN]/<id>/log), always writable by Termux,
  *  - live output is fetched by small RUN_COMMAND polls ([pollScript]: `tail -c +N | head -c | base64`),

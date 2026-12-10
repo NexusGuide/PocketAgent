@@ -468,7 +468,7 @@
     <string name="settings">Settings</string>
     <string name="share">Share</string>
     <string name="shared_storage">Shared project folder</string>
-    <string name="shared_storage_desc">To run commands, Termux must reach the project files. This stores projects in /sdcard/PocketAgent/projects (needs “All files access”). Run termux-setup-storage once in Termux.</string>
+    <string name="shared_storage_desc">Stores projects in /sdcard/PocketAgent/projects so Termux can run commands inside them. Pocket Agent needs “All files access” to write there; Termux only needs its storage permission: run termux-setup-storage once in Termux and tap Allow.</string>
     <string name="show_less">Show less</string>
     <string name="show_more_n">Show more (%1$d lines)</string>
     <string name="show_msg_tokens">Show tokens per message</string>
@@ -551,7 +551,7 @@
     <string name="tx_issue_not_started">Termux didn\'t run the command</string>
     <string name="tx_issue_perm">“Run commands in Termux” permission is missing</string>
     <string name="tx_issue_props">Termux doesn\'t allow commands from other apps (error 2)</string>
-    <string name="tx_issue_storage">Termux can\'t access shared storage</string>
+    <string name="tx_issue_storage">Termux needs storage permission</string>
     <string name="tx_xiaomi_body">In Battery saver set Termux to “No restrictions” and turn on its Autostart; otherwise the system freezes Termux in the background.</string>
     <string name="tx_xiaomi_open">Battery settings</string>
     <string name="tx_xiaomi_title">Xiaomi phone (%1$s)</string>
@@ -671,11 +671,6 @@
     <string name="effort_recommended">Recommended</string>
     <string name="effort_max_usage">5× or more usage</string>
     <string name="effort_unsupported">This model has no effort control; nothing extra is sent.</string>
-    <string name="tx_issue_all_files">Termux needs “All files access”</string>
-    <string name="tx_fix_all_files_body">Termux runs commands, but Android blocks it from writing your project files in shared storage (Operation not permitted). In Android Settings → Apps → Termux → Permissions → Files and media, turn on “Allow management of all files”, then try again.</string>
-    <string name="tx_fix_storage_body2">Termux can’t access files in shared storage. Turn on “All files access” for Termux (Apps → Termux → Permissions → Files and media → Allow management of all files). On older Android versions, run this in Termux:</string>
-    <string name="tx_open_all_files">Termux file access</string>
-    <string name="tx_all_files_hint">To build projects in this folder, Termux needs “All files access”.</string>
     <string name="tx_shared_ipc">Live output via the shared folder (legacy)</string>
     <string name="tx_shared_ipc_desc">Leave off normally: output comes straight back from Termux and needs no storage.</string>
     <string name="effort_maybe_ignored">May be ignored by this model.</string>
@@ -687,4 +682,11 @@
     <string name="voice_transcribing">Transcribing…</string>
     <string name="voice_cloud_failed">Transcription failed: %1$s</string>
     <string name="voice_lang_now">Voice language: %1$s</string>
+    <string name="tx_fix_storage_body3">Open Termux, run this command and tap Allow:</string>
+    <string name="tx_fix_storage_alt">Or: Settings → Apps → Termux → Permissions → “Files permission” (“Files and media” on some phones) → Allow. Then run the command again.</string>
+    <string name="tx_copy_command">Copy command</string>
+    <string name="tx_termux_app_settings">Termux app settings</string>
+    <string name="tx_storage_hint">To run commands in this folder, Termux needs storage permission: open Termux, run termux-setup-storage and tap Allow (or Permissions → “Files permission” → Allow).</string>
+    <string name="tx_storage_cmd_copied">Command copied — paste it in Termux, run it and tap Allow.</string>
+    <string name="tx_battery_done">Already done</string>
 </resources>

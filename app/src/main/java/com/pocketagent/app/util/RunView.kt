@@ -100,7 +100,7 @@ object StepLabels {
         return when (status) {
             null, "", "thinking", "context", "checkpoint" -> if (fa) "در حال فکر کردن…" else "Thinking…"
             "read_file", "list_dir" -> if (fa) "در حال خواندن فایل…" else "Reading a file…"
-            "write_file" -> if (fa) "در حال ساخت فایل…" else "Writing a file…"
+            "write_file" -> if (fa) "در حال نوشتن فایل…" else "Writing a file…"
             "edit_file" -> if (fa) "در حال ویرایش فایل…" else "Editing a file…"
             "delete_file" -> if (fa) "در حال حذف فایل…" else "Deleting a file…"
             "search_code", "codebase_search" -> if (fa) "در حال جستجو در کد…" else "Searching the code…"
@@ -177,6 +177,29 @@ data class RunMsg(
 data class ChangeInfo(val path: String, val kind: String, val isNew: Boolean, val added: Int, val removed: Int)
 
 /** Chat timeline: user messages, each followed by the agent's run for it. */
+/**
+ * v1.3.2: the persistent "working" row at the bottom of a chat. Driven only by the run state (the chat is running), never by
+ * the type of the last message, so it stays visible after streamed text, between turns and during tool calls that have not
+ * produced a card yet. Pure; unit-tested.
+ */
+object WorkingRow {
+    fun visible(isRunning: Boolean): Boolean = isRunning
+
+    /** Step label: known tools get their own wording; any other tool → "Running tool: <name>…". */
+    fun label(status: String?, lang: UiLang): String {
+        val a = StepLabels.action(status, lang)
+        val generic = StepLabels.action("\u0000unknown", lang)
+        val name = status?.removePrefix("🤖 ")?.trim().orEmpty()
+        return if (a == generic && name.isNotEmpty()) (if (lang == UiLang.FA) "در حال اجرای ابزار: $name…" else "Running tool: $name…") else a
+    }
+
+    fun text(status: String?, lang: UiLang, elapsedMs: Long): String = label(status, lang) + " · " + StepLabels.elapsed(elapsedMs, lang)
+
+    /** Index of the last list item (the row the list scrolls to): segments + the working row, or the empty-state item. */
+    fun lastIndex(segments: Int, isRunning: Boolean, emptyState: Boolean): Int =
+        (if (emptyState) 1 else 0) + segments + (if (visible(isRunning)) 1 else 0) - 1
+}
+
 object ChatTimeline {
     sealed class Seg { abstract val key: Any }
     data class User(val msg: RunMsg) : Seg() { override val key: Any get() = msg.id }

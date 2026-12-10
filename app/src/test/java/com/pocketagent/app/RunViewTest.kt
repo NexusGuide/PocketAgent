@@ -25,7 +25,7 @@ class RunViewTest {
         assertEquals("ساخت فایل ${L}data.js$P", StepLabels.change("write", "data.js", isNew = true, lang = UiLang.FA))
         assertEquals("Edit …/screens/ChatScreen.kt", StepLabels.change("edit", "app/src/main/java/com/pocketagent/app/ui/screens/ChatScreen.kt", false, UiLang.EN))
         assertEquals("در حال خواندن فایل…", StepLabels.action("read_file", UiLang.FA))
-        assertEquals("در حال ساخت فایل…", StepLabels.action("write_file", UiLang.FA))
+        assertEquals("در حال نوشتن فایل…", StepLabels.action("write_file", UiLang.FA))
         assertEquals("اجرای دستور…", StepLabels.action("run_command", UiLang.FA))
         assertEquals("Thinking…", StepLabels.action(null, UiLang.EN))
         assertEquals("۱۹ث", StepLabels.elapsed(19_400, UiLang.FA))

@@ -96,8 +96,8 @@ object ToolSpecs {
             schema(listOf()) { str("scope", "project | global (default project)") }),
         ToolSpec("memory_write", "Save durable facts to memory for future sessions (conventions, decisions, commands that work, user preferences). mode=append adds a line; replace overwrites the whole memory.",
             schema(listOf("content")) { str("scope", "project | global (default project)"); str("content", "Text to save (markdown)"); str("mode", "append | replace (default append)") }),
-        ToolSpec("spawn_subagent", "Delegate a self-contained sub-task to a sub-agent with its own fresh context on the same project. It works independently and returns a summary. Several calls in one turn run in parallel (max 3 at once). Give complete instructions; the sub-agent cannot see this conversation.",
-            schema(listOf("task")) { str("task", "Complete, self-contained task description"); str("mode", "ask | plan | agent (default: same as yours; never more permissive)") }),
+        ToolSpec("spawn_subagent", "Delegate a self-contained sub-task to a sub-agent with its own fresh context on the same project. It works independently and returns a summary. Several calls in one turn run in parallel (max 3 at once). When splitting work, each call must cover a DIFFERENT part: start `task` with that part (e.g. \"UI + build: …\") and give it its own `title`. Give complete instructions; the sub-agent cannot see this conversation.",
+            schema(listOf("task")) { str("task", "Complete, self-contained task description for THIS part only, starting with the part's name"); str("title", "Short title of this part shown to the user (2-5 words, in the user's language), e.g. \"UI + build\""); str("mode", "ask | plan | agent (default: same as yours; never more permissive)") }),
     )
 
     fun forMode(mode: AgentMode) = if (mode == AgentMode.AGENT) all else all.filter { it.name in READ_ONLY }

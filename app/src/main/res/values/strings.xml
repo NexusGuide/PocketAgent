@@ -468,7 +468,7 @@
     <string name="settings">تنظیمات</string>
     <string name="share">اشتراک‌گذاری</string>
     <string name="shared_storage">پوشه مشترک پروژه‌ها</string>
-    <string name="shared_storage_desc">برای اجرای دستورات، Termux باید به فایل‌های پروژه دسترسی داشته باشد. با این گزینه پروژه‌ها در /sdcard/PocketAgent/projects ذخیره می‌شوند (نیازمند مجوز «دسترسی به همه فایل‌ها»). در Termux یک‌بار termux-setup-storage را اجرا کنید.</string>
+    <string name="shared_storage_desc">با این گزینه پروژه‌ها در /sdcard/PocketAgent/projects ذخیره می‌شوند تا Termux بتواند دستورها را داخل پروژه اجرا کند. Pocket Agent برای نوشتن آنجا به «دسترسی به همه فایل‌ها» نیاز دارد؛ Termux فقط به مجوز حافظه: یک‌بار در Termux دستور termux-setup-storage را اجرا کنید و «اجازه دادن» را بزنید.</string>
     <string name="show_less">نمایش کمتر</string>
     <string name="show_more_n">نمایش بیشتر (%1$d خط)</string>
     <string name="show_msg_tokens">نمایش توکن هر پیام</string>
@@ -551,7 +551,7 @@
     <string name="tx_issue_not_started">Termux دستور را اجرا نکرد</string>
     <string name="tx_issue_perm">اجازهٔ «اجرای دستور در Termux» داده نشده</string>
     <string name="tx_issue_props">Termux اجازهٔ اجرای دستور از برنامه‌های دیگر را نمی‌دهد (خطای ۲)</string>
-    <string name="tx_issue_storage">Termux به حافظهٔ مشترک دسترسی ندارد</string>
+    <string name="tx_issue_storage">Termux به مجوز حافظه نیاز دارد</string>
     <string name="tx_xiaomi_body">در صرفه‌جویی باتری، برای Termux گزینهٔ «بدون محدودیت» را انتخاب کنید و Autostart آن را روشن کنید؛ وگرنه سیستم Termux را در پس‌زمینه متوقف می‌کند.</string>
     <string name="tx_xiaomi_open">تنظیمات باتری</string>
     <string name="tx_xiaomi_title">گوشی شیائومی (%1$s)</string>
@@ -671,11 +671,6 @@
     <string name="effort_recommended">پیشنهادی</string>
     <string name="effort_max_usage">۵ برابر مصرف یا بیشتر</string>
     <string name="effort_unsupported">این مدل تنظیم تلاش ندارد؛ چیزی ارسال نمی‌شود.</string>
-    <string name="tx_issue_all_files">Termux به «دسترسی به همهٔ فایل‌ها» نیاز دارد</string>
-    <string name="tx_fix_all_files_body">Termux دستورها را اجرا می‌کند، اما اندروید اجازه نمی‌دهد فایل‌های پروژه را در حافظهٔ مشترک بنویسد (Operation not permitted). در تنظیمات اندروید: برنامه‌ها ← Termux ← مجوزها ← فایل‌ها و رسانه ← «اجازهٔ مدیریت همهٔ فایل‌ها» را روشن کنید، سپس دوباره امتحان کنید.</string>
-    <string name="tx_fix_storage_body2">Termux به فایل‌های حافظهٔ مشترک دسترسی ندارد. «دسترسی به همهٔ فایل‌ها» را برای Termux روشن کنید (برنامه‌ها ← Termux ← مجوزها ← فایل‌ها و رسانه ← اجازهٔ مدیریت همهٔ فایل‌ها). در نسخه‌های قدیمی‌تر اندروید این دستور را در Termux اجرا کنید:</string>
-    <string name="tx_open_all_files">دسترسی فایل Termux</string>
-    <string name="tx_all_files_hint">برای ساختن پروژه‌ها در این پوشه، Termux به «دسترسی به همهٔ فایل‌ها» نیاز دارد.</string>
     <string name="tx_shared_ipc">خروجی زنده از پوشهٔ مشترک (قدیمی)</string>
     <string name="tx_shared_ipc_desc">معمولاً خاموش بماند: خروجی مستقیم از Termux برمی‌گردد و به حافظه نیازی ندارد.</string>
     <string name="effort_maybe_ignored">ممکن است این مدل تنظیم تلاش را نادیده بگیرد.</string>
@@ -687,4 +682,11 @@
     <string name="voice_transcribing">در حال تبدیل گفتار به متن…</string>
     <string name="voice_cloud_failed">تبدیل گفتار ناموفق بود: %1$s</string>
     <string name="voice_lang_now">زبان گفتار: %1$s</string>
+    <string name="tx_fix_storage_body3">Termux را باز کنید، این دستور را اجرا کنید و «اجازه دادن» (Allow) را بزنید:</string>
+    <string name="tx_fix_storage_alt">یا: تنظیمات ← برنامه‌ها ← Termux ← مجوزها ← «مجوز فایل‌ها» (در برخی گوشی‌ها «فایل‌ها و رسانه») ← اجازه دادن. بعد دستور را دوباره اجرا کنید.</string>
+    <string name="tx_copy_command">کپی دستور</string>
+    <string name="tx_termux_app_settings">تنظیمات برنامهٔ Termux</string>
+    <string name="tx_storage_hint">برای اجرای دستورها در این پوشه، Termux به مجوز حافظه نیاز دارد: Termux را باز کنید، termux-setup-storage را اجرا کنید و «اجازه دادن» را بزنید (یا مجوزها ← «مجوز فایل‌ها» ← اجازه دادن).</string>
+    <string name="tx_storage_cmd_copied">دستور کپی شد — در Termux بچسبانید، اجرا کنید و «اجازه دادن» را بزنید.</string>
+    <string name="tx_battery_done">انجام داده‌ام</string>
 </resources>

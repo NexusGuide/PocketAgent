@@ -123,6 +123,34 @@ class TermuxRunner(private val context: Context) {
         null
     } catch (e: Exception) { e.message }
 
+    /**
+     * v1.3.2: whether Termux holds its storage permission ("Files and media"; granted by `termux-setup-storage`). Termux
+     * targets an old SDK, so this is the legacy READ/WRITE_EXTERNAL_STORAGE permission — not "All files access", which it
+     * never requests (that toggle is greyed out for Termux). null when it cannot be read.
+     */
+    fun storageGranted(): Boolean? = try {
+        if (!isInstalled()) null else {
+            val pm = context.packageManager
+            pm.checkPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE, PKG) == PackageManager.PERMISSION_GRANTED ||
+                pm.checkPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE, PKG) == PackageManager.PERMISSION_GRANTED
+        }
+    } catch (_: Exception) { null }
+
+    /**
+     * v1.3.2: runs `termux-setup-storage` in a visible Termux session (RUN_COMMAND background=false) and brings Termux to
+     * the front so Android shows its storage-permission dialog. Returns null on success, else the error (caller falls back
+     * to copying the command).
+     */
+    fun runSetupStorage(): String? = try {
+        if (!isInstalled()) "Termux is not installed"
+        else if (!hasPermission()) "RUN_COMMAND not granted"
+        else {
+            start(intentFor("/data/data/com.termux/files/usr/bin/termux-setup-storage", HOME, false, null))
+            context.packageManager.getLaunchIntentForPackage(PKG)?.let { context.startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+            null
+        }
+    } catch (e: Exception) { e.message ?: e.javaClass.simpleName }
+
     fun isInstalled(): Boolean = try { context.packageManager.getPackageInfo(PKG, 0); true } catch (e: PackageManager.NameNotFoundException) { false }
 
     fun hasPermission(): Boolean = ContextCompat.checkSelfPermission(context, PERMISSION) == PackageManager.PERMISSION_GRANTED

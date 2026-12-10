@@ -1,5 +1,17 @@
 # Changelog
 
+## v1.3.2 (versionCode 7) — 2026-12-11
+Installs over v1.3.1 (same package, same signing key). No database change. Device-feedback release.
+
+- **Termux storage permission (not "All files access")** — Termux targets an old SDK, so Android greys out its "All files access" toggle; the fix is its storage permission. Every card, hint and diagnostic now says: open Termux, run `termux-setup-storage`, tap Allow — or Settings → Apps → Termux → Permissions → "Files permission" ("Files and media" on some phones) → Allow. The card is "Termux needs storage permission" with **Open Termux** (starts `termux-setup-storage` in a visible Termux session via RUN_COMMAND so the permission dialog appears; falls back to copying the command and opening Termux), **Copy command** and **Termux app settings**. EPERM and EACCES on shared storage are one issue (STORAGE).
+- **No proactive Termux cards in chat** — a chat shows a Termux problem only after a command from that chat failed, as a compact one-line banner (icon, short text, Fix, ×) attached under that run; Fix opens a bottom sheet with the full steps. × hides that issue type persistently until a later Termux run succeeds; any successful Termux run clears the banners.
+- **Battery tip** — shown only when Termux never answered / never started a command (never with the storage card), with "Already done" to hide it for good (Android can't read HyperOS's per-app battery setting for another app). The Termux check shows "?" instead of ✗ when the battery state can't be read.
+- **Plain commands need no storage** — commands without a project folder always run in Termux's home with the result-PendingIntent channel. The legacy "Live output via the shared folder" switch is reset to off once for every install (switching it on again later is kept) and only applies to commands inside a shared project folder. The project-folder hint appears only while Android reports Termux's storage permission missing; the Termux check lists storage only when projects live in shared storage.
+- **Sub-agents** — the sub-agent list is one collapsible line under the run (🤖 count, a status dot per sub-agent, chevron), collapsed by default, expand state saved per chat. Rows show a short title (the spawn's new `title` argument, else the task's first clause without tool hints, brackets or quotes, ≤ 40 chars; siblings with the same opening are titled by the part that differs); tap a row for the full task. spawn_subagent now asks for a distinct part per call (task starts with the part, plus a title), and identical tasks in one turn are refused with a message telling the model to split the work.
+- **Composer** — the Effort chip is removed from the composer bar; Effort stays in the model sheet (tap the model chip).
+- **Voice** — the small فا/EN badge next to the mic is removed; long-press still switches the language (toast confirms) and the setting stays in Settings → Voice.
+- Tests: SubTitlesTest (titles, sibling split, duplicates); TermuxBannerTest (when the banner shows, per-chat scoping, persistent dismiss + re-arm, auto-clear, anchor, battery-tip rules, EPERM → storage, one-shot migration, plain-command channel, doctor storage row).
+
 ## v1.3.1 (versionCode 6) — 2026-12-10
 Installs over v1.3 (same package, same signing key). No database change. Bug-fix review release — not device-tested.
 

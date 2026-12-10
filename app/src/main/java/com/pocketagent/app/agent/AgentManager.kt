@@ -38,7 +38,7 @@ data class ConfirmRequest(val title: String, val message: String, val deferred: 
 data class LiveCmd(val runId: String?, val cmd: String, val startedAt: Long = System.currentTimeMillis())
 /** Something the user must approve; shown in chat and as a notification with Approve/Deny actions. */
 data class Approval(val key: String, val chatId: Long?, val messageId: Long?, val title: String, val detail: String)
-data class SubProgress(val id: String, val task: String, val mode: String, val state: String, val status: String, val steps: Int)
+data class SubProgress(val id: String, val task: String, val mode: String, val state: String, val status: String, val steps: Int, val title: String? = null)
 
 /** Conversation backend for one agent loop (a persisted chat or an in-memory sub-agent). */
 private interface LoopIo {
@@ -294,11 +294,11 @@ class AgentManager(
             runCommand = { cmd, cwd, timeout, source, keep ->
                 if (chatId != null) liveCommand.update { it + (chatId to LiveCmd(null, cmd)) }
                 try {
-                    runInProject(project, cmd, cwd, timeout, source, keep,
+                    runInProject(project, cmd, cwd, timeout, source, keep, chatId = chatId,
                         onStart = { id -> if (chatId != null) liveCommand.update { m -> m + (chatId to LiveCmd(id, cmd, m[chatId]?.startedAt ?: System.currentTimeMillis())) } }).render()
                 } finally { if (chatId != null) liveCommand.update { it - chatId } }
             },
-            installPackages = { names -> installPackages(project, names) },
+            installPackages = { names -> installPackages(project, names, chatId) },
             stopProcess = { id -> if (exec.runs.value.any { it.id == id && it.state == "running" }) { exec.stop(id); "Stopping $id." } else "No running process $id. Running: " + exec.running().joinToString { it.id + " " + it.cmd.take(40) }.ifEmpty { "none" } },
             engineName = { exec.activeEngine()?.name?.lowercase() ?: "none" },
             diagnosticsCommand = { diagnosticsCommand(project) },
@@ -309,27 +309,27 @@ class AgentManager(
 
     /** Runs a command in the project on the active engine (Termux or built-in Linux), streams it, and records it in the Terminal history. */
     suspend fun runInProject(project: String, cmd: String, cwdRel: String = ".", timeout: Int? = null, source: String = "user", keepRunning: Boolean = false,
-                             onStart: (String) -> Unit = {}, onChunk: (String) -> Unit = {}): com.pocketagent.app.termux.CmdResult {
+                             chatId: Long? = null, onStart: (String) -> Unit = {}, onChunk: (String) -> Unit = {}): com.pocketagent.app.termux.CmdResult {
         val root = projects.dir(project)
         val cwd = File(root, cwdRel.trim().removePrefix("/").ifBlank { "." }).canonicalFile
         if (!cwd.path.startsWith(root.canonicalPath)) return com.pocketagent.app.termux.CmdResult("", "", null, "cwd escapes the project")
         val rel = cwd.relativeTo(root.canonicalFile).invariantSeparatorsPath.ifEmpty { "." }
         val entryId = dao.insertTerminal(TerminalEntry(projectName = project, command = cmd, cwd = rel, source = source, running = true))
         val started = System.currentTimeMillis()
-        val (_, r) = exec.run(project, cmd, cwd, timeout ?: settings.state.value.commandTimeout, keepRunning, source, onStart = onStart, onChunk = onChunk)
+        val (_, r) = exec.run(project, cmd, cwd, timeout ?: settings.state.value.commandTimeout, keepRunning, source, chatId = chatId, onStart = onStart, onChunk = onChunk)
         dao.updateTerminal(TerminalEntry(entryId, project, cmd, rel,
             r.stdout.takeLast(60_000), r.stderr.takeLast(30_000), r.exitCode, r.error, source, false, started, r.durationMs))
         return r
     }
 
     /** install_package: pkg (Termux) or apk (built-in). */
-    suspend fun installPackages(project: String?, names: List<String>): String {
+    suspend fun installPackages(project: String?, names: List<String>, chatId: Long? = null): String {
         val engine = exec.activeEngine() ?: return "No execution engine is set up (Settings → Execution)."
         val cmd = try {
             if (engine == com.pocketagent.app.exec.EngineKind.TERMUX) com.pocketagent.app.exec.PackageCommands.termux(names)
             else com.pocketagent.app.exec.PackageCommands.alpine(com.pocketagent.app.exec.PackageCommands.toAlpine(names), update = true)
         } catch (e: IllegalArgumentException) { return e.message ?: "invalid" }
-        val (_, r) = exec.run(project, cmd, null, 1800, false, "agent")
+        val (_, r) = exec.run(project, cmd, null, 1800, false, "agent", chatId = chatId)
         return r.render()
     }
 
@@ -810,7 +810,7 @@ class AgentManager(
             appendLine("Approvals: every run_command, write_file, delete_file, edit_file and git_push needs `summary` — one or two short, plain, non-technical sentences in the SAME language as the user's last message (Persian if they write Persian), saying what will happen and why, for someone who does not read code, e.g. \"I'll download the zirnevis project into a new folder and list its files, branches and tests. Nothing gets changed.\" run_command also takes `risk` (read_only | changes_files | network | deletes). Prefer small, single-purpose commands (one thing per call); do not chain many unrelated commands with `echo ===X===` separators. Use read_file / list_dir / search_code instead of cat / ls / grep. File writes, deletes and git_push also take a short `explanation`.")
             appendLine("Never end a turn by only announcing what you will do: do it with tools in the same turn, or give the final answer / ask a question.")
             appendLine("For a GitHub issue task: read the issue, create a branch (e.g. fix/issue-N), make the changes, git_commit, then github_create_pr with 'Fixes #N' in the body.")
-            if (!isSub && mode != AgentMode.ASK) appendLine("For large tasks you can delegate independent parts with spawn_subagent (they run in parallel).")
+            if (!isSub && mode != AgentMode.ASK) appendLine("For large tasks you can delegate independent parts with spawn_subagent (they run in parallel). Give each call a DIFFERENT part (start its task with the part, e.g. \"UI + build: …\") and a short title in the user's language; never send the same task twice.")
             if (sk.isNotEmpty()) {
                 appendLine(); appendLine("# Skills (call load_skill(name) and follow it when a task matches):")
                 sk.forEach { appendLine("- ${it.name}: ${it.description}") }
@@ -956,10 +956,11 @@ class AgentManager(
     private suspend fun runSubagent(parent: ChatIo, parentMode: AgentMode, tc: ToolCall): Pair<String, Boolean> {
         val a = runCatching { AppJson.parseToJsonElement(tc.arguments).jsonObject }.getOrNull()
         val task = (a?.get("task") as? JsonPrimitive)?.contentOrNull ?: return "task required" to true
+        val title = (a["title"] as? JsonPrimitive)?.contentOrNull?.trim()?.ifBlank { null }
         val req = AgentMode.of((a["mode"] as? JsonPrimitive)?.contentOrNull ?: parentMode.key)
         val mode = if (req.ordinal > parentMode.ordinal) parentMode else req   // never more permissive than parent
         val subId = UUID.randomUUID().toString().take(6)
-        subagents.update { m -> m + (parent.chatId to (m[parent.chatId] ?: emptyList()) + SubProgress(subId, task.take(140), mode.key, "queued", "", 0)) }
+        subagents.update { m -> m + (parent.chatId to (m[parent.chatId] ?: emptyList()) + SubProgress(subId, task.take(4000), mode.key, "queued", "", 0, title)) }
         val io = SubIo(parent, subId, task, mode.key)
         return try {
             val text = subSemaphore.withPermit {
@@ -1019,13 +1020,23 @@ class AgentManager(
             val exec = executorFor(chat.projectName, if (isSub) null else chatId)
             coroutineScope {
                 val parentIo = io as? ChatIo
-                val spawns = if (!isSub && parentIo != null) result.toolCalls.filter { it.name == "spawn_subagent" }
+                // v1.3.2: identical tasks in one turn are refused (each sub-agent must get a distinct part)
+                val dupSpawns = HashSet<String>()
+                if (!isSub) {
+                    val seen = HashSet<String>()
+                    result.toolCalls.filter { it.name == "spawn_subagent" }.forEach { tc ->
+                        val t = runCatching { (AppJson.parseToJsonElement(tc.arguments).jsonObject["task"] as? JsonPrimitive)?.contentOrNull }.getOrNull()
+                        if (t != null && !seen.add(com.pocketagent.app.util.SubTitles.normalized(t))) dupSpawns += tc.id
+                    }
+                }
+                val spawns = if (!isSub && parentIo != null) result.toolCalls.filter { it.name == "spawn_subagent" && it.id !in dupSpawns }
                     .associate { tc -> tc.id to async { runSubagent(parentIo, mode, tc) } } else emptyMap()
                 if (spawns.isNotEmpty()) io.setStatus("subagents")
                 for (tc in result.toolCalls) {
                     currentCoroutineContext().ensureActive()
                     val sp = spawns[tc.id]
                     if (sp != null) { val (t, err) = sp.await(); io.onTool(tc, t, err); continue }
+                    if (tc.id in dupSpawns) { io.onTool(tc, "Duplicate sub-task: another spawn_subagent call in this turn has exactly the same task. Give each sub-agent a distinct part (e.g. core / agent + GitHub / UI + build), start its task with that part and set title.", true); continue }
                     if (tc.name == "spawn_subagent") { io.onTool(tc, "Sub-agents cannot spawn further sub-agents; do the work yourself.", true); continue }
                     io.setStatus(tc.name)
                     if (!isSub) statusArgs.update { it + (chatId to tc.arguments) }

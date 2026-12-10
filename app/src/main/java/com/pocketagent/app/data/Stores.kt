@@ -37,7 +37,8 @@ data class Settings(
     val commandTimeout: Int = 300,
     val engine: String = "auto",             // auto | termux | builtin
     val termuxConnected: Boolean = false,    // last RUN_COMMAND test succeeded
-    val termuxSharedIpc: Boolean = false,    // v1.3.1: legacy — stream Termux output through /sdcard/PocketAgent/.run (needs Termux All files access)
+    val termuxSharedIpc: Boolean = false,    // v1.3.1: legacy — stream Termux output through /sdcard/PocketAgent/.run (needs Termux storage permission); v1.3.2: reset to off once
+    val termuxBatteryTipDone: Boolean = false, // v1.3.2: "Already done" on the Termux battery / autostart tip (hides it for good)
     val execWizardSeen: Boolean = false,
     val accent: String = "aurora",           // accent palette id
     val fontScale: Float = 1f,
@@ -71,6 +72,11 @@ class SettingsStore(context: Context) {
     private val _state = MutableStateFlow(read())
     val state: StateFlow<Settings> = _state.asStateFlow()
 
+    init {
+        // v1.3.2: persist the one-shot legacy-channel reset right away (so it happens exactly once)
+        if (!prefs.getBoolean("termuxSharedIpc_v132", false)) prefs.edit().putBoolean("termuxSharedIpc", false).putBoolean("termuxSharedIpc_v132", true).apply()
+    }
+
     private fun read() = Settings(
         theme = prefs.getString("theme", "dark")!!,
         language = prefs.getString("language", "system")!!,
@@ -91,7 +97,9 @@ class SettingsStore(context: Context) {
         commandTimeout = prefs.getInt("commandTimeout", 300),
         engine = prefs.getString("engine", "auto")!!,
         termuxConnected = prefs.getBoolean("termuxConnected", false),
-        termuxSharedIpc = prefs.getBoolean("termuxSharedIpc", false),
+        // v1.3.2: one-shot reset to off for existing installs; a later explicit switch-on is kept (flag written below / on update)
+        termuxSharedIpc = com.pocketagent.app.termux.TermuxStorage.sharedIpcAfterMigration(prefs.getBoolean("termuxSharedIpc", false), prefs.getBoolean("termuxSharedIpc_v132", false)),
+        termuxBatteryTipDone = prefs.getBoolean("termuxBatteryTipDone", false),
         execWizardSeen = prefs.getBoolean("execWizardSeen", false),
         accent = prefs.getString("accent", "aurora")!!,
         fontScale = prefs.getFloat("fontScale", 1f),
@@ -141,6 +149,8 @@ class SettingsStore(context: Context) {
             .putString("engine", n.engine)
             .putBoolean("termuxConnected", n.termuxConnected)
             .putBoolean("termuxSharedIpc", n.termuxSharedIpc)
+            .putBoolean("termuxSharedIpc_v132", true)
+            .putBoolean("termuxBatteryTipDone", n.termuxBatteryTipDone)
             .putBoolean("execWizardSeen", n.execWizardSeen)
             .putString("accent", n.accent)
             .putFloat("fontScale", n.fontScale)

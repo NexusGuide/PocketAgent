@@ -17,7 +17,7 @@ import java.util.zip.ZipOutputStream
 
 /**
  * Projects are plain directories. Default: app-specific external storage (no permission, NOT reachable by Termux).
- * Optional: shared storage /sdcard/PocketAgent/projects ("All files access"), reachable by Termux after
+ * Optional: shared storage /sdcard/PocketAgent/projects (Pocket Agent needs "All files access" to write it), reachable by Termux after
  * `termux-setup-storage`, so commands can run inside the project.
  */
 class ProjectRepo(private val context: Context, private val settings: SettingsStore) {
