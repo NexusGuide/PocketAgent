@@ -201,6 +201,7 @@ fun ExecutionScreen(nav: NavController) {
                 testMsg?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
                 termuxIssue?.let { TermuxFixCard(it) }
             }
+            if (st.kind != TermuxCheck.Kind.MISSING) TermuxDoctorCard({ startTest() }, testing)
             WizardStep(5, stringResource(R.string.project_folder), storage && s.sharedStorage) {
                 Text(stringResource(R.string.project_folder_desc), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (!storage) PillButton(stringResource(R.string.allow_all_files), {
@@ -229,6 +230,15 @@ fun ExecutionScreen(nav: NavController) {
                     CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp); Spacer(Modifier.width(8.dp))
                     Text(stringResource(R.string.pkg_detecting), style = MaterialTheme.typography.labelMedium)
                 }
+                inst.blocker?.let { err ->
+                    InstallBlockerCard(err,
+                        onBuiltin = if (app.exec.builtin.available) ({
+                            app.settings.update { it.copy(engine = "builtin") }
+                            app.exec.installer.dismissBlocker()
+                            app.exec.installer.install(inst.packages.filter { !it.ticked && it.name in picked }.map { it.name }, com.pocketagent.app.exec.EngineKind.BUILTIN)
+                        }) else null,
+                        onDismiss = { app.exec.installer.dismissBlocker() })
+                }
                 InstallPackageList(inst, picked) { p -> picked = if (p in picked) picked - p else picked + p }
                 val todo = inst.packages.filter { !it.ticked && it.name in picked }.map { it.name }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -237,7 +247,7 @@ fun ExecutionScreen(nav: NavController) {
                     else PillButton(stringResource(R.string.stop), { app.exec.installer.cancel() }, style = PillStyle.DANGER, small = true)
                     if (!inst.running) PillButton(stringResource(R.string.pkg_recheck), { app.exec.installer.detect(force = true) }, enabled = active != null && !inst.detecting, small = true)
                 }
-                if (inst.running) Text(when (inst.phase) { "update" -> stringResource(R.string.pkg_updating); null -> ""; else -> stringResource(R.string.pkg_installing, inst.phase!!) } +
+                if (inst.running) Text(when (inst.phase) { "preflight" -> stringResource(R.string.pkg_preflight); "update" -> stringResource(R.string.pkg_updating); null -> ""; else -> stringResource(R.string.pkg_installing, inst.phase!!) } +
                     " · " + inst.overallPercent + "%", style = MaterialTheme.typography.labelMedium)
                 if (inst.log.isNotEmpty()) InstallLog(inst.log)
             }

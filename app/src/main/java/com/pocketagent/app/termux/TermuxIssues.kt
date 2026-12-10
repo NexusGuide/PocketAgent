@@ -15,6 +15,10 @@ enum class TermuxIssue {
     NOT_STARTED,
     /** Termux cannot read shared storage: termux-setup-storage not granted */
     STORAGE,
+    /** Termux never answered (no result callback): not running / blocked from starting in the background */
+    NOT_RUNNING,
+    /** Termux was never opened, so its bootstrap (bash, pkg) is not installed yet */
+    NOT_BOOTSTRAPPED,
 }
 
 object TermuxIssues {
@@ -24,21 +28,58 @@ object TermuxIssues {
 
     private val errNo = Regex("Termux error (\\d+)")
 
+    /** Markers the runner puts at the start of its own error messages (v1.2 device fix: one exact cause per failure). */
+    const val M_PERMISSION = "[termux:permission]"
+    const val M_NO_RESPONSE = "[termux:no-response]"
+    const val M_NO_OUTPUT = "[termux:no-output]"
+    const val M_BLOCKED = "[termux:blocked]"
+
     fun detect(error: String?, output: String? = null): TermuxIssue? {
         val e = error.orEmpty()
         val all = e + "\n" + output.orEmpty()
         return when {
+            e.startsWith(M_PERMISSION) -> TermuxIssue.PERMISSION
+            e.startsWith(M_NO_RESPONSE) || e.startsWith(M_BLOCKED) -> TermuxIssue.NOT_RUNNING
+            e.contains("did not start the command", ignoreCase = true) -> TermuxIssue.NOT_STARTED
+            all.contains("allow-external-apps", ignoreCase = true) -> TermuxIssue.ALLOW_EXTERNAL_APPS
+            (all.contains("/usr/bin/bash") || all.contains("files/usr/bin")) && (all.contains("No such file", true) || all.contains("not found", true) || all.contains("does not exist", true)) -> TermuxIssue.NOT_BOOTSTRAPPED
+            e.startsWith(M_NO_OUTPUT) -> TermuxIssue.STORAGE
             e.contains("did not start the command", ignoreCase = true) -> TermuxIssue.NOT_STARTED
             all.contains("allow-external-apps", ignoreCase = true) -> TermuxIssue.ALLOW_EXTERNAL_APPS
             e.contains("Termux is not installed", ignoreCase = true) -> TermuxIssue.NOT_INSTALLED
             e.contains("RUN_COMMAND not granted", ignoreCase = true) || (e.contains("Permission Denial", ignoreCase = true) && e.contains("RUN_COMMAND")) ||
                 (e.contains("requires", ignoreCase = true) && e.contains("com.termux.permission.RUN_COMMAND")) -> TermuxIssue.PERMISSION
-            e.contains("not allowed to start service", ignoreCase = true) ||
-                e.contains("app is in background", ignoreCase = true) -> TermuxIssue.NOT_STARTED
+            e.contains("ForegroundServiceStartNotAllowed", ignoreCase = true) || e.contains("not allowed to start service", ignoreCase = true) ||
+                e.contains("app is in background", ignoreCase = true) -> TermuxIssue.NOT_RUNNING
             errNo.find(e)?.groupValues?.get(1) == "2" -> TermuxIssue.ALLOW_EXTERNAL_APPS
-            e.contains("Termux refused the request", ignoreCase = true) -> TermuxIssue.ALLOW_EXTERNAL_APPS
+            e.contains("Termux refused the request", ignoreCase = true) -> TermuxIssue.PERMISSION
             (e + output.orEmpty()).let { (it.contains("/storage/emulated/0") || it.contains("storage/shared")) && it.contains("Permission denied") } -> TermuxIssue.STORAGE
             else -> null
         }
     }
+
+    /** The text after a runner marker (shown verbatim under "Details"). */
+    fun details(error: String?): String? = error?.let { e -> listOf(M_PERMISSION, M_NO_RESPONSE, M_NO_OUTPUT, M_BLOCKED).firstOrNull { e.startsWith(it) }?.let { e.removePrefix(it).trim() } ?: e }
+}
+
+/** v1.2 "Termux check": each condition RUN_COMMAND needs, reported separately (pure; unit-tested). null = cannot be read. */
+object TermuxDoctor {
+    enum class Check { INSTALLED, PERMISSION, VISIBILITY, ALLOW_EXTERNAL_APPS, BOOTSTRAP, STORAGE, BACKGROUND, OVERLAY }
+
+    fun evaluate(
+        installedOk: Boolean, playStore: Boolean, permission: Boolean, connected: Boolean, issue: TermuxIssue?,
+        termuxBatteryOk: Boolean?, overlayOk: Boolean?,
+    ): Map<Check, Boolean?> = linkedMapOf(
+        Check.INSTALLED to (installedOk && !playStore),
+        Check.PERMISSION to permission,
+        Check.VISIBILITY to true,   // <queries><package android:name="com.termux"/> is declared in the manifest
+        Check.ALLOW_EXTERNAL_APPS to when { issue == TermuxIssue.ALLOW_EXTERNAL_APPS -> false; connected -> true; else -> null },
+        Check.BOOTSTRAP to when { issue == TermuxIssue.NOT_BOOTSTRAPPED -> false; connected -> true; else -> null },
+        Check.STORAGE to when { issue == TermuxIssue.STORAGE -> false; connected && issue == null -> true; else -> null },
+        Check.BACKGROUND to when { issue == TermuxIssue.NOT_RUNNING || issue == TermuxIssue.NOT_STARTED -> false; else -> termuxBatteryOk },
+        Check.OVERLAY to overlayOk,
+    )
+
+    /** The first failing check (the one the single install-blocker card explains). */
+    fun firstProblem(m: Map<Check, Boolean?>): Check? = m.entries.firstOrNull { it.value == false }?.key
 }

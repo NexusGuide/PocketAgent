@@ -627,4 +627,22 @@
     <string name="approve_show_all">نمایش همهٔ %1$d خط</string>
     <string name="approve_cancel">لغو</string>
     <string name="approve_always_chat">همیشه در این چت</string>
+    <string name="tx_issue_not_running">ترموکس جواب نداد</string>
+    <string name="tx_issue_bootstrap">ترموکس هنوز یک بار باز نشده</string>
+    <string name="tx_fix_not_running_body">اندروید یا صرفه‌جویی باتری اجرای ترموکس در پس‌زمینه را مسدود کرده است. برای ترموکس باتری را «بدون محدودیت» کنید، «اجرای خودکار» (شیائومی) و «نمایش روی برنامه‌های دیگر» را روشن کنید، یک بار ترموکس را باز کنید و دوباره امتحان کنید.</string>
+    <string name="tx_fix_bootstrap_body">ترموکس را یک بار باز کنید تا بستهٔ پایه (bash و pkg) نصب شود، سپس دوباره امتحان کنید.</string>
+    <string name="tx_app_info">اطلاعات برنامه</string>
+    <string name="tx_fix">رفع</string>
+    <string name="tx_check_title">بررسی ترموکس</string>
+    <string name="tx_check_run">بررسی</string>
+    <string name="tx_chk_installed">ترموکس نصب است (نسخهٔ F-Droid/GitHub، نه Play)</string>
+    <string name="tx_chk_permission">مجوز «اجرای دستور در ترموکس» به Pocket Agent داده شده (در شیائومی: مجوزهای اضافی)</string>
+    <string name="tx_chk_visibility">ترموکس برای Pocket Agent قابل دیدن است</string>
+    <string name="tx_chk_props">allow-external-apps=true در تنظیمات ترموکس</string>
+    <string name="tx_chk_bootstrap">ترموکس دست‌کم یک بار باز شده</string>
+    <string name="tx_chk_storage">ترموکس به پوشهٔ مشترک دسترسی دارد (termux-setup-storage)</string>
+    <string name="tx_chk_background">ترموکس در پس‌زمینه محدود نیست (باتری/اجرای خودکار)</string>
+    <string name="tx_chk_overlay">ترموکس اجازهٔ «نمایش روی برنامه‌های دیگر» دارد</string>
+    <string name="tx_install_builtin_instead">نصب در لینوکس داخلی (Alpine) به‌جای ترموکس</string>
+    <string name="pkg_preflight">بررسی اتصال به ترموکس…</string>
 </resources>

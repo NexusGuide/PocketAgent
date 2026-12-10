@@ -80,6 +80,8 @@ fun TermuxFixCard(issue: TermuxIssue, modifier: Modifier = Modifier, onDismiss: 
                     TermuxIssue.NOT_INSTALLED -> R.string.tx_issue_missing
                     TermuxIssue.NOT_STARTED -> R.string.tx_issue_not_started
                     TermuxIssue.STORAGE -> R.string.tx_issue_storage
+                    TermuxIssue.NOT_RUNNING -> R.string.tx_issue_not_running
+                    TermuxIssue.NOT_BOOTSTRAPPED -> R.string.tx_issue_bootstrap
                 }), style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
                 if (onDismiss != null) IconButton(onClick = onDismiss, modifier = Modifier.size(28.dp)) { Icon(Icons.Default.Close, stringResource(R.string.close), Modifier.size(16.dp)) }
             }
@@ -94,10 +96,15 @@ fun TermuxFixCard(issue: TermuxIssue, modifier: Modifier = Modifier, onDismiss: 
                 }
                 TermuxIssue.PERMISSION -> Text(stringResource(R.string.termux_perm_desc), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                 TermuxIssue.NOT_INSTALLED -> Text(stringResource(R.string.termux_missing), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                TermuxIssue.NOT_RUNNING -> Text(stringResource(R.string.tx_fix_not_running_body), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                TermuxIssue.NOT_BOOTSTRAPPED -> Text(stringResource(R.string.tx_fix_bootstrap_body), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 when (issue) {
-                    TermuxIssue.PERMISSION -> PillButton(stringResource(R.string.grant), { reqPerm.launch(TermuxRunner.PERMISSION) }, style = PillStyle.PRIMARY, small = true)
+                    TermuxIssue.PERMISSION -> {
+                        PillButton(stringResource(R.string.grant), { reqPerm.launch(TermuxRunner.PERMISSION) }, style = PillStyle.PRIMARY, small = true)
+                        PillButton(stringResource(R.string.tx_app_info), { runCatching { context.startActivity(BackgroundHelper.appDetails(context.packageName).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) } }, small = true)
+                    }
                     TermuxIssue.NOT_INSTALLED -> PillButton("F-Droid ↗", { openUrl(context, com.pocketagent.app.exec.TermuxCheck.FDROID_URL) }, style = PillStyle.PRIMARY, small = true)
                     else -> PillButton(stringResource(R.string.open_termux), { context.packageManager.getLaunchIntentForPackage(TermuxRunner.PKG)?.let { context.startActivity(it) } }, style = PillStyle.PRIMARY, small = true)
                 }
@@ -105,7 +112,7 @@ fun TermuxFixCard(issue: TermuxIssue, modifier: Modifier = Modifier, onDismiss: 
                     app.agent.background { val r = app.exec.testTermux(); if (r.error == null) app.exec.termuxIssue.value = null }
                 }, small = true)
             }
-            if (issue == TermuxIssue.NOT_STARTED || BackgroundHelper.isXiaomi) XiaomiTermuxTip()
+            if (issue == TermuxIssue.NOT_STARTED || issue == TermuxIssue.NOT_RUNNING || BackgroundHelper.isXiaomi) XiaomiTermuxTip()
         }
     }
 }
@@ -241,4 +248,94 @@ fun BackgroundSettingsContent() {
         text = { Text(stringResource(R.string.bg_battery_explain)) },
         confirmButton = { TextButton(onClick = { explain = false; BackgroundHelper.requestIgnoreBatteryOptimizations(context) }) { Text(stringResource(R.string.bg_battery_allow)) } },
         dismissButton = { TextButton(onClick = { explain = false }) { Text(stringResource(R.string.cancel)) } })
+}
+
+
+/**
+ * v1.2 "Termux check": every condition RUN_COMMAND needs, each with its own ✓ / ✗ / ? and a fix button — instead of one
+ * generic "Termux did not start the command" message.
+ */
+@Composable
+fun TermuxDoctorCard(onRunCheck: () -> Unit, checking: Boolean, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val app = PocketAgentApp.instance
+    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+    var tick by remember { mutableIntStateOf(0) }
+    OnResume { tick++ }
+    val reqPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { tick++ }
+    val issue by app.exec.termuxIssue.collectAsStateWithLifecycle()
+    val s by app.settings.state.collectAsStateWithLifecycle()
+    val st = remember(tick, s.termuxConnected) { app.exec.termuxStatus() }
+    val battery = remember(tick) { runCatching { BackgroundHelper.ignoringBatteryOptimizations(context, TermuxRunner.PKG) }.getOrNull() }
+    val overlay = remember(tick) { termuxOverlayAllowed(context) }
+    val checks = com.pocketagent.app.termux.TermuxDoctor.evaluate(st.kind != com.pocketagent.app.exec.TermuxCheck.Kind.MISSING, st.kind == com.pocketagent.app.exec.TermuxCheck.Kind.PLAY_STORE,
+        st.permission, st.connected, issue, battery, overlay)
+    val cs = MaterialTheme.colorScheme
+    fun openTermux() { context.packageManager.getLaunchIntentForPackage(TermuxRunner.PKG)?.let { runCatching { context.startActivity(it) } } }
+    fun termuxInfo() { runCatching { context.startActivity(BackgroundHelper.appDetails(TermuxRunner.PKG).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) } }
+    GlassCard(modifier.fillMaxWidth(), radius = 16.dp) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(stringResource(R.string.tx_check_title), style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                if (checking) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                else PillButton(stringResource(R.string.tx_check_run), onRunCheck, small = true, enabled = st.permission)
+            }
+            checks.forEach { (c, ok) ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(when (ok) { true -> "✓"; false -> "✗"; null -> "?" }, color = when (ok) { true -> Color(0xFF3DDC97); false -> cs.error; null -> cs.outline },
+                        fontWeight = FontWeight.Bold, modifier = Modifier.width(22.dp))
+                    Text(stringResource(when (c) {
+                        com.pocketagent.app.termux.TermuxDoctor.Check.INSTALLED -> R.string.tx_chk_installed
+                        com.pocketagent.app.termux.TermuxDoctor.Check.PERMISSION -> R.string.tx_chk_permission
+                        com.pocketagent.app.termux.TermuxDoctor.Check.VISIBILITY -> R.string.tx_chk_visibility
+                        com.pocketagent.app.termux.TermuxDoctor.Check.ALLOW_EXTERNAL_APPS -> R.string.tx_chk_props
+                        com.pocketagent.app.termux.TermuxDoctor.Check.BOOTSTRAP -> R.string.tx_chk_bootstrap
+                        com.pocketagent.app.termux.TermuxDoctor.Check.STORAGE -> R.string.tx_chk_storage
+                        com.pocketagent.app.termux.TermuxDoctor.Check.BACKGROUND -> R.string.tx_chk_background
+                        com.pocketagent.app.termux.TermuxDoctor.Check.OVERLAY -> R.string.tx_chk_overlay
+                    }), style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                    if (ok != true) when (c) {
+                        com.pocketagent.app.termux.TermuxDoctor.Check.INSTALLED -> TextButton(onClick = { openUrl(context, com.pocketagent.app.exec.TermuxCheck.FDROID_URL) }) { Text("F-Droid", fontSize = 12.sp) }
+                        com.pocketagent.app.termux.TermuxDoctor.Check.PERMISSION -> Row {
+                            TextButton(onClick = { reqPerm.launch(TermuxRunner.PERMISSION) }) { Text(stringResource(R.string.grant), fontSize = 12.sp) }
+                            TextButton(onClick = { runCatching { context.startActivity(BackgroundHelper.appDetails(context.packageName).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) } }) { Text(stringResource(R.string.tx_app_info), fontSize = 12.sp) }
+                        }
+                        com.pocketagent.app.termux.TermuxDoctor.Check.ALLOW_EXTERNAL_APPS -> Row {
+                            TextButton(onClick = { clipboard.setText(androidx.compose.ui.text.AnnotatedString(TermuxIssues.FIX_CMD)); Toast.makeText(context, R.string.copied, Toast.LENGTH_SHORT).show() }) { Text(stringResource(R.string.copy), fontSize = 12.sp) }
+                            TextButton(onClick = { openTermux() }) { Text(stringResource(R.string.open_termux), fontSize = 12.sp) }
+                        }
+                        com.pocketagent.app.termux.TermuxDoctor.Check.BOOTSTRAP -> TextButton(onClick = { openTermux() }) { Text(stringResource(R.string.open_termux), fontSize = 12.sp) }
+                        com.pocketagent.app.termux.TermuxDoctor.Check.STORAGE -> TextButton(onClick = { clipboard.setText(androidx.compose.ui.text.AnnotatedString(TermuxIssues.STORAGE_CMD)); Toast.makeText(context, R.string.copied, Toast.LENGTH_SHORT).show(); openTermux() }) { Text(stringResource(R.string.copy), fontSize = 12.sp) }
+                        com.pocketagent.app.termux.TermuxDoctor.Check.BACKGROUND -> TextButton(onClick = { BackgroundHelper.openAppBattery(context, TermuxRunner.PKG, "Termux") }) { Text(stringResource(R.string.tx_fix), fontSize = 12.sp) }
+                        com.pocketagent.app.termux.TermuxDoctor.Check.OVERLAY -> TextButton(onClick = { termuxInfo() }) { Text(stringResource(R.string.tx_fix), fontSize = 12.sp) }
+                        else -> {}
+                    }
+                }
+            }
+            if (checks[com.pocketagent.app.termux.TermuxDoctor.Check.ALLOW_EXTERNAL_APPS] != true) CopyCommand(TermuxIssues.FIX_CMD)
+        }
+    }
+}
+
+/** Whether Termux may "display over other apps" (needed to start from the background on Android 10+); null if it cannot be read. */
+fun termuxOverlayAllowed(context: android.content.Context): Boolean? = try {
+    if (Build.VERSION.SDK_INT < 29) null else {
+        val uid = context.packageManager.getApplicationInfo(TermuxRunner.PKG, 0).uid
+        val ops = context.getSystemService(android.content.Context.APP_OPS_SERVICE) as android.app.AppOpsManager
+        ops.unsafeCheckOpNoThrow(android.app.AppOpsManager.OPSTR_SYSTEM_ALERT_WINDOW, uid, TermuxRunner.PKG) == android.app.AppOpsManager.MODE_ALLOWED
+    }
+} catch (_: Throwable) { null }
+
+/** One card when the dev-tools install could not even start: the failing condition, its fix, the raw error, and the built-in Linux fallback. */
+@Composable
+fun InstallBlockerCard(error: String, onBuiltin: (() -> Unit)?, onDismiss: () -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    val issue = TermuxIssues.detect(error) ?: TermuxIssue.NOT_RUNNING
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        TermuxFixCard(issue, onDismiss = onDismiss)
+        Text((if (open) "▾ " else "▸ ") + stringResource(R.string.net_details), style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { open = !open }.padding(2.dp))
+        if (open) Ltr { Text(TermuxIssues.details(error) ?: error, fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        if (onBuiltin != null) PillButton(stringResource(R.string.tx_install_builtin_instead), onBuiltin, small = true)
+    }
 }

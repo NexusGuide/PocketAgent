@@ -57,6 +57,49 @@ class TermuxRunner(private val context: Context) {
      * when the command exits. Output is not collected here (the caller tails a log file).
      */
     fun sendBackground(cmd: String, cwd: String): CompletableDeferred<String?> {
+        val full = sendBackgroundResult(cmd, cwd)
+        val out = CompletableDeferred<String?>()
+        full.invokeOnCompletion { out.complete(if (full.isCancelled) null else full.getCompleted()?.error) }
+        return out
+    }
+
+    /**
+     * v1.2: like [sendBackground] but completes with Termux's whole result bundle (exit code, stdout/stderr, errCode/errmsg
+     * verbatim) — or immediately with a marked error when Android refuses to start Termux's service.
+     */
+    fun sendBackgroundResult(cmd: String, cwd: String): CompletableDeferred<CmdResult?> {
+        val out = CompletableDeferred<CmdResult?>()
+        val id = nextId.incrementAndGet()
+        val d = CompletableDeferred<CmdResult>()
+        pending[id] = d
+        d.invokeOnCompletion { pending.remove(id); out.complete(if (d.isCancelled) null else d.getCompleted()) }
+        try {
+            val resultIntent = Intent(context, TermuxResultReceiver::class.java).putExtra("exec_id", id)
+            val flags = PendingIntent.FLAG_ONE_SHOT or (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
+            start(intentFor(cmd, cwd, true, PendingIntent.getBroadcast(context, id, resultIntent, flags)))
+        } catch (e: SecurityException) {
+            pending.remove(id)
+            out.complete(CmdResult("", "", null, TermuxIssues.M_PERMISSION + " Android refused: ${e.message}"))
+        } catch (e: Exception) {
+            pending.remove(id)
+            out.complete(CmdResult("", "", null, TermuxIssues.M_BLOCKED + " ${e.javaClass.simpleName}: ${e.message}"))
+        }
+        return out
+    }
+
+    /** Opens Termux in front (so Android lets it run), then brings Pocket Agent back. Only call while our app is visible. */
+    suspend fun bringToFront(): Boolean = try {
+        val li = context.packageManager.getLaunchIntentForPackage(PKG) ?: throw IllegalStateException("no launcher")
+        context.startActivity(li.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        kotlinx.coroutines.delay(1800)
+        context.packageManager.getLaunchIntentForPackage(context.packageName)?.let {
+            context.startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
+        }
+        true
+    } catch (_: Exception) { false }
+
+    @Suppress("unused")
+    private fun legacySendBackground(cmd: String, cwd: String): CompletableDeferred<String?> {
         val out = CompletableDeferred<String?>()
         val id = nextId.incrementAndGet()
         val d = CompletableDeferred<CmdResult>()
@@ -106,13 +149,14 @@ class TermuxRunner(private val context: Context) {
                 .putExtra("com.termux.RUN_COMMAND_PENDING_INTENT", pi)
             if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(intent) else context.startService(intent)
             val r = withTimeoutOrNull(timeoutSec.coerceIn(5, 3600) * 1000L) { d.await() }
-                ?: CmdResult("", "", null, "Timed out after ${timeoutSec}s (the command may still be running in Termux).")
+                ?: CmdResult("", "", null, if (timeoutSec <= 30) TermuxIssues.M_NO_RESPONSE + " Termux did not answer within ${timeoutSec}s."
+                    else "Timed out after ${timeoutSec}s (the command may still be running in Termux).")
             return r.copy(durationMs = System.currentTimeMillis() - started)
         } catch (e: SecurityException) {
-            return CmdResult("", "", null, "Termux refused the request: ${e.message}. Check allow-external-apps=true and the permission.")
+            return CmdResult("", "", null, TermuxIssues.M_PERMISSION + " Android refused: ${e.message}")
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) throw e
-            return CmdResult("", "", null, "${e.javaClass.simpleName}: ${e.message}")
+            return CmdResult("", "", null, TermuxIssues.M_BLOCKED + " ${e.javaClass.simpleName}: ${e.message}")
         } finally { pending.remove(id) }
     }
 }
@@ -129,7 +173,7 @@ class TermuxResultReceiver : BroadcastReceiver() {
                 stdout = bundle.getString("stdout") ?: "",
                 stderr = bundle.getString("stderr") ?: "",
                 exitCode = if (bundle.containsKey("exitCode")) bundle.getInt("exitCode") else null,
-                error = if (err > 0 && !errmsg.isNullOrBlank()) "Termux error $err: $errmsg" else null,
+                error = if (err > 0) "Termux error $err: ${errmsg ?: "(no message)"}" else null,
             )
         }
         TermuxRunner.pending[id]?.complete(res)

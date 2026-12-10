@@ -186,7 +186,7 @@ class ExecManager(private val context: Context, private val settings: SettingsSt
 
     private suspend fun runTermux(id: String, cmd: String, cwdHost: File?, timeoutSec: Int, keep: Boolean, cancel: CompletableDeferred<Unit>, emit: (String) -> Unit): CmdResult {
         if (!termux.isInstalled()) return CmdResult("", "", null, "Termux is not installed (Settings → Execution).")
-        if (!termux.hasPermission()) return CmdResult("", "", null, "Permission com.termux.permission.RUN_COMMAND not granted (Settings → Execution).")
+        if (!termux.hasPermission()) return CmdResult("", "", null, com.pocketagent.app.termux.TermuxIssues.M_PERMISSION + " Permission com.termux.permission.RUN_COMMAND not granted (Settings → Execution).")
         val cwdT = if (cwdHost == null) TermuxRunner.HOME else PathMapper.toTermux(cwdHost.absolutePath)
             ?: return CmdResult("", "", null, "This project is in app-private storage that Termux cannot read. Settings → Execution → Project folder → Move projects to the shared folder, then retry.")
         if (!termuxStreamingPossible()) {
@@ -202,10 +202,15 @@ class ExecManager(private val context: Context, private val settings: SettingsSt
         val hostDir = File(runRoot, id).apply { mkdirs() }
         val tDir = PathMapper.toTermux(hostDir.absolutePath)!!
         val script = CommandWrapper.wrap(cmd, tDir, cwdT, mapOf("TERM" to "xterm-256color", "POCKET_AGENT_RUN" to id))
-        val termErr = termux.sendBackground(script, cwdT)
+        // v1.2 device fix: every failure mode gets its own exact message (marker → TermuxIssues.detect) instead of one generic text
+        var termRes = termux.sendBackgroundResult(script, cwdT)
         val tailer = LogTailer(File(hostDir, "log"))
         val exitF = File(hostDir, "exit")
+        val pidF = File(hostDir, "pid")
         val start = System.currentTimeMillis()
+        var sentAt = start
+        var woke = false
+        var answeredAt = 0L
         var result: CmdResult? = null
         try {
             while (result == null) {
@@ -213,17 +218,38 @@ class ExecManager(private val context: Context, private val settings: SettingsSt
                 emit(tailer.poll())
                 val ec = if (exitF.exists()) CommandWrapper.parseExit(exitF.readText()) else null
                 if (ec != null) { emit(tailer.drain()); result = CmdResult("", "", ec) ; break }
-                if (termErr.isCompleted) {
-                    val e = termErr.getCompleted()
-                    if (e != null) { delay(500); emit(tailer.drain()); if (!exitF.exists()) result = CmdResult("", "", null, e) }
+                val started = pidF.exists() || tailer.offset > 0L
+                if (termRes.isCompleted) {
+                    val r = termRes.getCompleted()
+                    if (answeredAt == 0L) answeredAt = System.currentTimeMillis()
+                    if (r?.error != null) {
+                        delay(500); emit(tailer.drain())
+                        if (!exitF.exists()) result = CmdResult("", "", r.exitCode, r.error + (r.stderr.trim().takeIf { it.isNotEmpty() }?.let { "\n$it" } ?: ""))
+                    } else if (!started && System.currentTimeMillis() - answeredAt > 3000) {
+                        // Termux ran our wrapper but nothing reached the shared folder → it cannot write there
+                        result = CmdResult("", "", r?.exitCode, com.pocketagent.app.termux.TermuxIssues.M_NO_OUTPUT +
+                            " Termux ran the command but its output never reached the shared folder (${hostDir.absolutePath}). In Termux run termux-setup-storage and allow file access." +
+                            ((r?.stderr.orEmpty() + "\n" + r?.stdout.orEmpty()).trim().takeIf { it.isNotEmpty() }?.let { "\n" + it.take(1500) } ?: ""))
+                    }
                 }
+                if (result != null) break
                 if (cancel.isCompleted) { termux.sendBackground(CommandWrapper.killScript(tDir), TermuxRunner.HOME); delay(800); emit(tailer.drain()); result = CmdResult("", "", null, "Cancelled"); break }
                 if (!keep && System.currentTimeMillis() - start > timeoutSec * 1000L) {
                     termux.sendBackground(CommandWrapper.killScript(tDir), TermuxRunner.HOME); delay(800); emit(tailer.drain())
                     result = CmdResult("", "", null, "Timed out after ${timeoutSec}s (process killed)"); break
                 }
-                if (!exitF.exists() && System.currentTimeMillis() - start > 20_000 && !File(hostDir, "pid").exists() && tailer.offset == 0L) {
-                    result = CmdResult("", "", null, "Termux did not start the command. Check that allow-external-apps=true, that termux-setup-storage was granted in Termux, and that Termux is not battery-restricted.")
+                if (!started && !termRes.isCompleted && System.currentTimeMillis() - sentAt > 10_000) {
+                    if (!woke && com.pocketagent.app.PocketAgentApp.instance.agent.appInForeground) {
+                        // no answer at all: Termux is probably not running / blocked in the background → open it once and retry
+                        woke = true
+                        emit("[Termux did not answer — opening Termux and retrying once…]\n")
+                        termux.bringToFront()
+                        if (!pidF.exists()) { termRes = termux.sendBackgroundResult(script, cwdT); sentAt = System.currentTimeMillis() }
+                    } else {
+                        result = CmdResult("", "", null, com.pocketagent.app.termux.TermuxIssues.M_NO_RESPONSE +
+                            " Termux did not answer within 10 s" + (if (woke) " (even after opening it)" else "") +
+                            ". Android or the battery saver is probably blocking Termux in the background: allow Termux to run in the background (battery: No restrictions, Autostart on Xiaomi) and to display over other apps.")
+                    }
                 }
             }
         } finally { if (!keep || result != null) scope.launch { delay(5000); hostDir.deleteRecursively() } }

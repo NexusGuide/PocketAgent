@@ -47,30 +47,50 @@ class ToolInstaller(private val exec: ExecManager, private val stateFile: File) 
         }
     }
 
-    /** Installs [selected] one after another (index refreshed first). */
-    fun install(selected: List<String>) {
-        val engine = exec.activeEngine() ?: return
+    /**
+     * v1.2: one preflight first (if Termux cannot run anything, show ONE clear card instead of N failed rows), then the
+     * index update and ONE batch `pkg install -y a b c…` with live output; per-package ticks come from apt's status lines,
+     * and a final detect pass settles what really got installed. [engineOverride] = install in the built-in Linux instead.
+     */
+    fun install(selected: List<String>, engineOverride: EngineKind? = null) {
+        val engine = engineOverride ?: exec.activeEngine() ?: return
         if (_state.value.running) return
-        val todo = PackageCommands.DEV_TOOLS.filter { it in selected }
+        val todo = PackageCommands.DEV_TOOLS.filter { it in selected }.filter { _state.value.pkg(it)?.ticked != true }
         if (todo.isEmpty()) return
         cancelled = false
-        set({ it.copy(engine = engineKey(engine), log = "").queue(todo).copy(phase = "update") }, save = true)
+        set({ it.copy(engine = engineKey(engine), log = "", blocker = null).queue(todo).copy(phase = "preflight") }, save = true)
         job = scope.launch {
             try {
+                // 1) preflight
+                val pre = runStep(engine, "echo pocket-agent-ok", null, timeout = 45)
+                if (cancelled) return@launch
+                if (pre == null || pre.error != null || !(pre.stdout + pre.stderr + _state.value.log).contains("pocket-agent-ok")) {
+                    val why = pre?.error ?: pre?.exitCode?.let { "exit $it" } ?: "no result"
+                    set({ it.unqueue().copy(blocker = why) }, save = true)
+                    return@launch
+                }
+                // 2) index
+                set({ it.copy(phase = "update") })
                 val upd = if (engine == EngineKind.BUILTIN) "apk update" else "export DEBIAN_FRONTEND=noninteractive; pkg update -y -o Dpkg::Options::=--force-confnew"
-                runStep(engine, upd, null)
-                for (name in todo) {
-                    if (cancelled) break
-                    if (_state.value.pkg(name)?.ticked == true) continue
-                    set({ it.copy(phase = name).started(name) }, save = true)
-                    val cmd = if (engine == EngineKind.BUILTIN) PackageCommands.alpine(PackageCommands.toAlpine(listOf(name)))
-                        else PackageCommands.termux(listOf(name)).replace("pkg install -y", "pkg install -y -o APT::Status-Fd=1")
-                    val r = runStep(engine, cmd, name)
-                    when {
-                        cancelled -> set({ it.finished(name, false, "cancelled") }, save = true)
-                        r?.ok == true -> set({ it.finished(name, true) }, save = true)
-                        else -> set({ it.finished(name, false, r?.error ?: r?.exitCode?.let { c -> "exit $c" }) }, save = true)
-                    }
+                val u = runStep(engine, upd, null)
+                if (cancelled) return@launch
+                if (u?.error != null && com.pocketagent.app.termux.TermuxIssues.detect(u.error) != null) { set({ it.unqueue().copy(blocker = u.error) }, save = true); return@launch }
+                // 3) one batch install
+                todo.forEach { n -> set({ it.started(n) }) }
+                set({ it.copy(phase = todo.joinToString(" ")) }, save = true)
+                val cmd = if (engine == EngineKind.BUILTIN) PackageCommands.alpine(PackageCommands.toAlpine(todo))
+                    else PackageCommands.termux(todo).replace("pkg install -y", "pkg install -y -o APT::Status-Fd=1")
+                val r = runStep(engine, cmd, null, batch = todo.toSet())
+                if (cancelled) { todo.forEach { n -> if (_state.value.pkg(n)?.ticked != true) set({ it.finished(n, false, "cancelled") }) }; return@launch }
+                if (r?.ok == true) { todo.forEach { n -> if (_state.value.pkg(n)?.ticked != true) set({ it.finished(n, true) }) } }
+                else {
+                    // settle with a detect pass: what is installed now gets its tick, the rest fails with the real error
+                    val script = if (engine == EngineKind.BUILTIN) PackageDetect.alpineScript(todo) else PackageDetect.termuxScript(todo)
+                    val d = try { exec.run(null, script, null, 60, source = "setup-check", engine = engine).second } catch (e: CancellationException) { throw e } catch (e: Exception) { null }
+                    val installed = d?.let { PackageDetect.parse(it.stdout + "\n" + it.stderr) } ?: emptySet()
+                    val err = r?.error ?: r?.exitCode?.let { c -> "exit $c" } ?: "failed"
+                    todo.forEach { n -> if (_state.value.pkg(n)?.ticked != true) set({ it.finished(n, n in installed, if (n in installed) null else err) }) }
+                    if (r?.error != null && com.pocketagent.app.termux.TermuxIssues.detect(r.error) != null) set({ it.copy(blocker = r.error) })
                 }
             } finally {
                 withContext(NonCancellable) {
@@ -80,14 +100,21 @@ class ToolInstaller(private val exec: ExecManager, private val stateFile: File) 
         }
     }
 
-    private suspend fun runStep(engine: EngineKind, cmd: String, pkg: String?): com.pocketagent.app.termux.CmdResult? {
+    fun dismissBlocker() = set({ it.copy(blocker = null) }, save = true)
+
+    private suspend fun runStep(engine: EngineKind, cmd: String, pkg: String?, batch: Set<String> = emptySet(), timeout: Int = 1800): com.pocketagent.app.termux.CmdResult? {
         val split = LogText.LineSplitter()
         set({ it.appendLog("$ " + cmd.substringAfter("export DEBIAN_FRONTEND=noninteractive; ") + "\n") })
         fun handle(line: String) {
             if (pkg != null) InstallOutput.percent(line)?.let { p -> set({ it.progress(pkg, p) }) }
+            if (batch.isNotEmpty()) {
+                InstallOutput.pmPackage(line)?.let { (n, p) -> if (n in batch) set({ it.progress(n, p) }) }
+                InstallOutput.percent(line)?.takeIf { line.startsWith("dlstatus") }?.let { p -> batch.forEach { n -> set({ it.progress(n, p) }) } }
+                InstallOutput.setUp(line)?.let { n -> if (n in batch) set({ it.finished(n, true) }, save = true) }
+            }
             if (!InstallOutput.isNoise(line)) set({ it.appendLog(line + "\n") })
         }
-        val (_, r) = exec.run(null, cmd, null, 1800, source = "setup", engine = engine, onStart = { currentRun = it }) { chunk -> split.feed(chunk).forEach(::handle) }
+        val (_, r) = exec.run(null, cmd, null, timeout, source = "setup", engine = engine, onStart = { currentRun = it }) { chunk -> split.feed(chunk).forEach(::handle) }
         split.flush()?.let(::handle)
         currentRun = null
         // RUN_COMMAND failures (no output at all) still belong in the log

@@ -36,6 +36,8 @@ data class InstallSession(
     val lastDetect: Long = 0,
     val log: String = "",
     val updatedAt: Long = 0,
+    /** v1.2: the preflight / engine failure that stopped the install (one card instead of N red rows) */
+    val blocker: String? = null,
 ) {
     fun pkg(name: String) = packages.firstOrNull { it.name == name }
     val overallPercent: Int get() {
@@ -55,6 +57,9 @@ data class InstallSession(
     fun queue(selected: List<String>) = copy(running = true, phase = null, packages = packages.map {
         if (it.name in selected && !it.ticked) it.copy(status = PkgState.QUEUED, percent = 0, error = null) else it
     })
+
+    /** Back to "not started" (preflight failed: nothing was attempted). */
+    fun unqueue() = copy(running = false, phase = null, packages = packages.map { if (it.status == PkgState.QUEUED || it.status == PkgState.INSTALLING) it.copy(status = PkgState.PENDING, percent = 0, error = null) else it })
 
     fun started(name: String) = update(name) { it.copy(status = PkgState.INSTALLING, percent = maxOf(it.percent, 1), error = null) }
 
@@ -127,6 +132,18 @@ object InstallOutput {
             else -> null
         }
     }
+
+    private val pm = Regex("^pmstatus:([^:]+):([0-9.]+):")
+    private val settingUp = Regex("^Setting up ([A-Za-z0-9+._-]+)[: ]")
+
+    /** Per-package progress of a batch install: "pmstatus:git:42.8:…" → ("git", 71). */
+    fun pmPackage(line: String): Pair<String, Int>? = pm.find(line.trim())?.let { m ->
+        val p = m.groupValues[2].toDoubleOrNull() ?: return null
+        m.groupValues[1].substringBefore(':') to (50 + p / 2).toInt().coerceIn(50, 99)
+    }
+
+    /** "Setting up git (2.47.1) ..." → "git" (that package is installed). */
+    fun setUp(line: String): String? = settingUp.find(line.trim())?.groupValues?.get(1)?.substringBefore(':')
 
     /** Machine-readable status lines are not shown in the log. */
     fun isNoise(line: String) = status.containsMatchIn(line.trim())

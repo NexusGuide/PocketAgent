@@ -627,4 +627,22 @@
     <string name="approve_show_all">Show all %1$d lines</string>
     <string name="approve_cancel">Cancel</string>
     <string name="approve_always_chat">Always in this chat</string>
+    <string name="tx_issue_not_running">Termux did not answer</string>
+    <string name="tx_issue_bootstrap">Termux has not been opened yet</string>
+    <string name="tx_fix_not_running_body">Android or the battery saver is blocking Termux in the background. Set Termux battery to “No restrictions”, turn on Autostart (Xiaomi) and “Display over other apps” for Termux, open Termux once, then try again.</string>
+    <string name="tx_fix_bootstrap_body">Open Termux once so it installs its base system (bash, pkg), then try again.</string>
+    <string name="tx_app_info">App info</string>
+    <string name="tx_fix">Fix</string>
+    <string name="tx_check_title">Termux check</string>
+    <string name="tx_check_run">Check</string>
+    <string name="tx_chk_installed">Termux installed (F-Droid/GitHub build, not Play)</string>
+    <string name="tx_chk_permission">Pocket Agent has the “Run commands in Termux” permission (Xiaomi: Additional permissions)</string>
+    <string name="tx_chk_visibility">Termux is visible to Pocket Agent</string>
+    <string name="tx_chk_props">allow-external-apps=true in Termux settings</string>
+    <string name="tx_chk_bootstrap">Termux has been opened at least once</string>
+    <string name="tx_chk_storage">Termux can reach the shared folder (termux-setup-storage)</string>
+    <string name="tx_chk_background">Termux is not restricted in the background (battery/Autostart)</string>
+    <string name="tx_chk_overlay">Termux may “display over other apps”</string>
+    <string name="tx_install_builtin_instead">Install in the built-in Linux (Alpine) instead</string>
+    <string name="pkg_preflight">Checking the connection…</string>
 </resources>

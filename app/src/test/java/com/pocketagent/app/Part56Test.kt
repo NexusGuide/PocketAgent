@@ -16,10 +16,7 @@ import org.junit.Test
 
 /** v1.2 parts 5-6 logic (ported from the logic-layer run). */
 class Part56Test {
-
-    // ------------------------------------------------------------------ GitHub device flow
-
-        @Test fun diagnosticsParsing() {
+    @Test fun diagnosticsParsing() {
         val out = """
             > Task :app:compileDebugKotlin
             e: file:///data/proj/myapp/app/src/main/java/Foo.kt:12:5 Unresolved reference: bar
@@ -60,7 +57,18 @@ class Part56Test {
         val p = Fim.build(Fim.Kind.DEEPSEEK, ds.baseUrl, "", "fun a() {\n  ", "\n}", 64)
         assertEquals("https://api.deepseek.com/beta/completions", p.url)
         assertEquals("deepseek-chat", p.body["model"]!!.jsonPrimitive.content)
-        assertEquals("\n}
+        assertEquals("\n}", p.body["suffix"]!!.jsonPrimitive.content)
+        assertEquals(64, p.body["max_tokens"]!!.jsonPrimitive.int)
+        val cs = Fim.build(Fim.Kind.CODESTRAL, "https://codestral.mistral.ai/v1", "codestral-latest", "a", "b")
+        assertEquals("https://codestral.mistral.ai/v1/fim/completions", cs.url)
+        assertNull(Fim.kindFor(ProviderConfig("2", ProviderType.OPENAI, "o", "https://api.openai.com/v1", "k", "gpt-4o")))
+        assertEquals(Fim.Kind.CODESTRAL, Fim.kindFor(ProviderConfig("3", ProviderType.CUSTOM, "c", "https://codestral.mistral.ai/v1", "k", "x")))
+        val (t1, i1, o1) = Fim.parse("""{"choices":[{"text":"return 1","index":0}],"usage":{"prompt_tokens":10,"completion_tokens":3}}""")
+        assertEquals("return 1", t1); assertEquals(10L, i1); assertEquals(3L, o1)
+        assertEquals("x + 1", Fim.parse("""{"choices":[{"message":{"role":"assistant","content":"x + 1"}}]}""").first)
+        assertEquals("", Fim.clean("}", "}\n"))
+        assertEquals("println(x", Fim.clean("println(x)", ")\n"))
+    }
 
     @Test fun costCalculation() {
         assertEquals(0.28 + 0.42, Pricing.cost("deepseek-chat", 1_000_000, 1_000_000), 1e-9)
