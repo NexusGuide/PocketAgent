@@ -3,6 +3,7 @@ package com.pocketagent.app.ui.components
 import android.Manifest
 import android.os.Build
 import android.widget.Toast
+import androidx.compose.foundation.clickable
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -121,31 +122,26 @@ fun XiaomiTermuxTip() {
     }
 }
 
-/** Shown in an agent chat while it runs, until dismissed: let the app keep working when closed. */
+/** Shown in an agent chat while the app is still battery-optimized, until dismissed (×, persisted). */
 @Composable
 fun BackgroundTipCard(modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val app = PocketAgentApp.instance
     val st by app.settings.state.collectAsStateWithLifecycle()
     var tick by remember { mutableIntStateOf(0) }
-    // re-check on every resume: battery exemption is readable; autostart (MIUI/HyperOS) is not, so coming back from
-    // its settings page counts as done
-    OnResume {
-        tick++
-        val s = app.settings.state.value
-        if (s.autostartOpened) app.settings.update { it.copy(autostartOpened = false, autostartDone = BgTip.autostartDoneAfterResume(true, it.autostartDone)) }
-    }
+    OnResume { tick++ }   // re-check when the user comes back from the system dialog / settings
     val batteryOk = remember(tick) { BackgroundHelper.ignoringBatteryOptimizations(context) }
-    val needsAutostart = BackgroundHelper.isXiaomi
-    if (!BgTip.shouldShow(st.bgTipDismissed, batteryOk, needsAutostart, st.autostartDone)) return
-    val action = BgTip.next(batteryOk, needsAutostart, st.autostartDone)
+    if (!BgTip.shouldShow(st.bgTipDismissed, batteryOk)) return
     GlassCard(modifier.fillMaxWidth(), radius = 16.dp) {
         Row(Modifier.padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(stringResource(if (action == BgTip.Action.AUTOSTART) R.string.bg_tip_autostart else R.string.bg_tip), style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-            PillButton(stringResource(R.string.bg_tip_allow), {
-                if (action == BgTip.Action.BATTERY) BackgroundHelper.requestIgnoreBatteryOptimizations(context)
-                else { app.settings.update { it.copy(autostartOpened = true) }; BackgroundHelper.openAutostart(context) }
-            }, style = PillStyle.PRIMARY, small = true)
+            Column(Modifier.weight(1f)) {
+                Text(stringResource(R.string.bg_tip), style = MaterialTheme.typography.bodySmall)
+                if (BgTip.showAutostartLink(BackgroundHelper.isXiaomi)) Text(stringResource(R.string.bg_tip_autostart_link), style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 2.dp).clickable {
+                        if (!BackgroundHelper.openAutostart(context)) Toast.makeText(context, R.string.bg_autostart_manual, Toast.LENGTH_LONG).show()
+                    })
+            }
+            PillButton(stringResource(R.string.bg_tip_allow), { BackgroundHelper.requestIgnoreBatteryOptimizations(context) }, style = PillStyle.PRIMARY, small = true)
             IconButton(onClick = { app.settings.update { it.copy(bgTipDismissed = true) } }, modifier = Modifier.size(30.dp)) { Icon(Icons.Default.Close, stringResource(R.string.close), Modifier.size(16.dp)) }
         }
     }

@@ -582,12 +582,12 @@
     <string name="your_name">نام شما</string>
     <!-- v1.2 part 4 hotfix -->
     <string name="bg_tip_autostart">در تنظیمات «اجرای خودکار در پس‌زمینه» گوشی، Pocket Agent را روشن کنید تا کار با بستن برنامه متوقف نشود.</string>
-    <string name="approve_run">اجرا</string>
+    <string name="approve_run">اجرا کن</string>
     <string name="approve_ok">تأیید</string>
     <string name="approve_always">همیشه برای این پروژه</string>
     <string name="approve_show_cmd">نمایش دستور</string>
     <string name="approve_hide_cmd">پنهان کردن دستور</string>
-    <string name="confirm_run_command">اجرای دستور</string>
+    <string name="confirm_run_command">دستور اجرا شود؟</string>
     <string name="confirm_run_diagnostics">بررسی خطاها</string>
     <string name="confirm_install_package">نصب بسته</string>
     <string name="confirm_git_push">ارسال به گیت‌هاب</string>
@@ -607,4 +607,24 @@
     <string name="risk_network">اینترنت</string>
     <string name="risk_deletes">حذف</string>
     <string name="approve_steps">این کارها انجام می‌شود:</string>
+    <string name="status_waiting_network">منتظر اتصال اینترنت…</string>
+    <string name="status_retrying">اتصال قطع شد — دوباره تلاش می‌کنم…</string>
+    <string name="net_failed_title">اتصال قطع شد</string>
+    <string name="net_failed_body">چند دقیقه تلاش کردم ولی به سرور وصل نشدم. هر وقت اینترنت برقرار شد، از همان مرحله ادامه می‌دهم.</string>
+    <string name="net_retry">تلاش دوباره</string>
+    <string name="net_details">جزئیات</string>
+    <string name="settings_network">شبکه</string>
+    <string name="settings_connect_timeout">مهلت اتصال (ثانیه)</string>
+    <string name="settings_read_timeout">مهلت دریافت پاسخ (ثانیه)</string>
+    <string name="settings_network_hint">روی اینترنت ناپایدار یا VPN، اجرای ایجنت قطع نمی‌شود: منتظر اتصال می‌ماند و خودکار ادامه می‌دهد.</string>
+    <string name="none">هیچ‌کدام</string>
+    <string name="fallback_model">مدل جایگزین</string>
+    <string name="fallback_model_desc">وقتی اعتبار یا سهمیهٔ مدل اصلی تمام شود، ایجنت با این مدل ادامه می‌دهد.</string>
+    <string name="fim_autocomplete">تکمیل خودکار سریع (FIM)</string>
+    <string name="fim_autocomplete_desc">برای DeepSeek و Codestral از نقطهٔ پایانی مخصوص تکمیل کد استفاده می‌شود: سریع‌تر و ارزان‌تر.</string>
+    <string name="bg_tip_autostart_link">تنظیم «اجرای خودکار» شیائومی</string>
+    <string name="risk_pushes">ارسال به گیت‌هاب</string>
+    <string name="approve_show_all">نمایش همهٔ %1$d خط</string>
+    <string name="approve_cancel">لغو</string>
+    <string name="approve_always_chat">همیشه در این چت</string>
 </resources>

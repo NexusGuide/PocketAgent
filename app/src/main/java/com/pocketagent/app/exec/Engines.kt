@@ -248,13 +248,16 @@ class ExecManager(private val context: Context, private val settings: SettingsSt
         val p = withContext(Dispatchers.IO) { pb.redirectErrorStream(true).start() }
         val reader = scope.launch {
             val buf = ByteArray(8192); var carry = ByteArray(0)
-            p.inputStream.use { ins ->
-                while (true) {
-                    val n = ins.read(buf); if (n < 0) break
-                    val all = carry + buf.copyOf(n); val cut = LogTailer.completeUtf8Prefix(all)
-                    carry = all.copyOfRange(cut, all.size); emit(String(all, 0, cut, Charsets.UTF_8))
+            // v1.2: kill()/destroy() closes the pipe while we read → InterruptedIOException; treat as end of stream
+            try {
+                p.inputStream.use { ins ->
+                    while (true) {
+                        val n = ins.read(buf); if (n < 0) break
+                        val all = carry + buf.copyOf(n); val cut = LogTailer.completeUtf8Prefix(all)
+                        carry = all.copyOfRange(cut, all.size); emit(String(all, 0, cut, Charsets.UTF_8))
+                    }
                 }
-            }
+            } catch (_: java.io.IOException) {}
             if (carry.isNotEmpty()) emit(String(carry, Charsets.UTF_8))
         }
         val start = System.currentTimeMillis()

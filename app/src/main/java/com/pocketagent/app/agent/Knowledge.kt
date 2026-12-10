@@ -218,7 +218,7 @@ object Rules {
 // ---------------------------------------------------------------- secrets + http_request
 
 object SecretTemplating {
-    private val re = Regex("\\{\\{\\s*secret:([A-Za-z0-9_.-]+)\\s*}}")
+    private val re = Regex("\\{\\{\\s*secret:([A-Za-z0-9_.-]+)\\s*\\}\\}")
 
     /** Replaces {{secret:NAME}}; throws on unknown names. */
     fun substitute(text: String, secrets: Map<String, String>): String = re.replace(text) { m ->

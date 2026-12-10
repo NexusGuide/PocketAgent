@@ -32,7 +32,7 @@ object ToolSpecs {
     private fun JsonObjectBuilder.bool(name: String, desc: String) = putJsonObject(name) { put("type", "boolean"); put("description", desc) }
     private fun JsonObjectBuilder.int(name: String, desc: String) = putJsonObject(name) { put("type", "integer"); put("description", desc) }
 
-    val READ_ONLY = setOf("request_connection", "list_dir", "read_file", "search_code", "fetch_url", "git_status", "git_diff", "github_list_issues", "github_read_issue", "github_read_repo",
+    val READ_ONLY = setOf("request_connection", "web_search", "web_fetch", "github_list_repos", "list_dir", "read_file", "search_code", "fetch_url", "git_status", "git_diff", "github_list_issues", "github_read_issue", "github_read_repo",
         "codebase_search", "memory_read", "load_skill", "spawn_subagent")
     val FILE_WRITE = setOf("write_file", "edit_file", "delete_file")
 
@@ -42,15 +42,21 @@ object ToolSpecs {
         ToolSpec("read_file", "Read a text file from the project. Optionally a 1-based inclusive line range.",
             schema(listOf("path")) { str("path", "File path relative to project root"); int("start_line", "First line (1-based)"); int("end_line", "Last line (inclusive)") }),
         ToolSpec("write_file", "Create or overwrite a file with the full given content. Parent folders are created.",
-            schema(listOf("path", "content", "explanation")) { str("path", "File path relative to project root"); str("content", "Full new file content"); str("explanation", "REQUIRED. One or two plain, non-technical sentences in the user's conversation language: what this does and why (shown to the user on the approval card)") }),
+            schema(listOf("path", "content", "summary")) { str("path", "File path relative to project root"); str("content", "Full new file content"); str("summary", "REQUIRED. One or two short, plain, non-technical sentences in the language of the user's last message, saying what will happen and why, e.g. \"I'll download the zirnevis project into a new folder and list its files. Nothing gets changed.\" (shown big on the approval card)") }),
         ToolSpec("edit_file", "Edit a file by exact search/replace. old_string must match exactly (including whitespace) and be unique unless replace_all=true. Read the file first.",
-            schema(listOf("path", "old_string", "new_string")) { str("path", "File path"); str("old_string", "Exact text to find"); str("new_string", "Replacement text"); bool("replace_all", "Replace every occurrence"); str("explanation", "One plain sentence in the user's language: what this change does and why") }),
+            schema(listOf("path", "old_string", "new_string")) { str("path", "File path"); str("old_string", "Exact text to find"); str("new_string", "Replacement text"); bool("replace_all", "Replace every occurrence"); str("summary", "One plain sentence in the user's language: what this change does and why") }),
         ToolSpec("delete_file", "Delete a file (or empty folder) in the project.",
-            schema(listOf("path", "explanation")) { str("path", "Path relative to project root"); str("explanation", "REQUIRED. One or two plain, non-technical sentences in the user's conversation language: what this does and why (shown to the user on the approval card)") }),
+            schema(listOf("path", "summary")) { str("path", "Path relative to project root"); str("summary", "REQUIRED. One or two short, plain, non-technical sentences in the language of the user's last message, saying what will happen and why, e.g. \"I'll download the zirnevis project into a new folder and list its files. Nothing gets changed.\" (shown big on the approval card)") }),
         ToolSpec("search_code", "Search file contents with a regex (or literal) across the project, like grep. Returns path:line: text.",
             schema(listOf("pattern")) { str("pattern", "Regular expression (Java syntax)"); str("path", "Sub-directory to search. Default '.'"); str("file_glob", "Optional filename glob like *.kt"); bool("literal", "Treat pattern as literal text"); bool("ignore_case", "Case-insensitive") }),
         ToolSpec("fetch_url", "HTTP GET a URL and return its text content (HTML is converted to plain text).",
             schema(listOf("url")) { str("url", "http(s) URL") }),
+        ToolSpec("web_search", "Search the web (DuckDuckGo) for documentation, error messages, library versions. Returns titles, URLs and snippets; then read a page with web_fetch. Not for GitHub repos of the connected account (use github_list_repos / github_read_repo).",
+            schema(listOf("query")) { str("query", "Search query"); int("max_results", "1-10 (default 6)") }),
+        ToolSpec("web_fetch", "Read a web page as clean, readable text (headings, lists, code, links), paged for long pages.",
+            schema(listOf("url")) { str("url", "http(s) URL"); int("start", "Character offset to continue a long page (from the previous result's footer)") }),
+        ToolSpec("github_list_repos", "List the repositories of the connected GitHub account (name, private/public, description, default branch). Use it to find a repo the user names (e.g. 'check the zirnevis repo'), then github_read_repo.",
+            schema(listOf()) { str("filter", "Optional text to filter repo names") }),
         ToolSpec("request_connection", "Ask the user to connect an account or save an API key/token. Shows a secure card in the chat where the user types the secret (you never see it), the app saves it encrypted and tests it, and you get the verification result (e.g. GitHub login). Use it whenever a task needs a key/token/login that is missing or rejected. NEVER ask the user to paste a key or token into the chat. kind: openai | anthropic | gemini | openrouter | deepseek | groq (AI provider API key), github (GitHub account: browser sign-in or token), mcp (auth token of the MCP server named in name), secret (a named secret for http_request {{secret:NAME}}; name required).",
             schema(listOf("kind", "reason")) { str("kind", "openai | anthropic | gemini | openrouter | deepseek | groq | github | mcp | secret"); str("name", "For secret: the secret name (e.g. STRIPE_KEY). For mcp: the server name"); str("reason", "One short sentence shown to the user: why it is needed") }),
         ToolSpec("git_setup", "Prepare the project for GitHub after an account is connected: sets the repository's git user.name/user.email from the project's GitHub account (noreply email when the email is private) and, if given, sets the 'origin' remote. init=true creates the repository first if needed.",
@@ -61,7 +67,7 @@ object ToolSpecs {
         ToolSpec("git_commit", "Stage all changes and create a commit.",
             schema(listOf("message")) { str("message", "Commit message") }),
         ToolSpec("git_push", "Push the current branch (or given branch) to origin with the project's GitHub account. Always requires the user's approval.",
-            schema(listOf("explanation")) { str("branch", "Branch to push (default current)"); str("explanation", "REQUIRED. One or two plain, non-technical sentences in the user's conversation language: what this does and why (shown to the user on the approval card)") }),
+            schema(listOf("summary")) { str("branch", "Branch to push (default current)"); str("summary", "REQUIRED. One or two short, plain, non-technical sentences in the language of the user's last message, saying what will happen and why, e.g. \"I'll download the zirnevis project into a new folder and list its files. Nothing gets changed.\" (shown big on the approval card)") }),
         ToolSpec("github_list_issues", "List issues of the project's GitHub repository (origin remote).",
             schema(listOf()) { str("state", "open | closed | all (default open)") }),
         ToolSpec("github_read_repo", "Read a GitHub repository through the GitHub API with the connected account (works for the user's private repos too). Without path: description, default branch, file tree and README. With path: that file's content or that folder's listing. Prefer this over fetch_url for github.com.",
@@ -75,7 +81,7 @@ object ToolSpecs {
         ToolSpec("codebase_search", "Semantic/keyword search over the indexed codebase. Use natural language ('where is the login token refreshed') to find relevant code chunks before reading files.",
             schema(listOf("query")) { str("query", "What you are looking for"); int("top_k", "Number of results (default 8)") }),
         ToolSpec("run_command", "Run a shell command in the project directory on the phone (Termux bash at native speed, or the built-in Alpine Linux /bin/sh), e.g. tests, builds, linters, package installs. Returns stdout, stderr and exit code. Requires user confirmation unless auto-approved.",
-            schema(listOf("cmd", "explanation", "risk")) { str("cmd", "Shell command, e.g. 'python -m pytest -q'. Keep it small and single-purpose (no long chains of unrelated commands)"); str("explanation", "REQUIRED. One or two plain, non-technical sentences in the user's conversation language: what this does and why (shown to the user on the approval card)"); str("risk", "read_only | changes_files | network | deletes (the most serious one that applies)"); str("cwd", "Working directory relative to the project root (default '.')"); int("timeout", "Timeout in seconds (default from settings)"); bool("keep_running", "For long-running processes (dev servers, watchers): return after ~15 s with the output so far and keep the process running; stop it later with stop_process(id).") }),
+            schema(listOf("cmd", "summary", "risk")) { str("cmd", "Shell command, e.g. 'python -m pytest -q'. Keep it small and single-purpose (no long chains of unrelated commands)"); str("summary", "REQUIRED. One or two short, plain, non-technical sentences in the language of the user's last message, saying what will happen and why, e.g. \"I'll download the zirnevis project into a new folder and list its files. Nothing gets changed.\" (shown big on the approval card)"); str("risk", "read_only | changes_files | network | deletes (the most serious one that applies)"); str("cwd", "Working directory relative to the project root (default '.')"); int("timeout", "Timeout in seconds (default from settings)"); bool("keep_running", "For long-running processes (dev servers, watchers): return after ~15 s with the output so far and keep the process running; stop it later with stop_process(id).") }),
         ToolSpec("install_package", "Install system packages with the engine's package manager (Termux: pkg, e.g. python nodejs-lts openjdk-17 rust golang clang; built-in Alpine: apk, Termux names are mapped). Requires confirmation unless auto-approved.",
             schema(listOf("names")) { putJsonObject("names") { put("type", "array"); put("description", "Package names"); putJsonObject("items") { put("type", "string") } } }),
         ToolSpec("stop_process", "Stop a background process started with run_command keep_running=true.",
@@ -163,6 +169,32 @@ class ToolExecutor(
                 }
                 "search_code" -> ToolOutcome(searchCode(a))
                 "fetch_url" -> ToolOutcome(fetchUrl(a.s("url") ?: error("url required")))
+                "web_search" -> {
+                    val q = a.s("query")?.trim()?.ifEmpty { null } ?: error("query required")
+                    val n = (a.i("max_results") ?: 6).coerceIn(1, 10)
+                    val url = "https://html.duckduckgo.com/html/?q=" + java.net.URLEncoder.encode(q, "UTF-8")
+                    val html = Http.execute(Request.Builder().url(url).header("User-Agent", "Mozilla/5.0 (Linux; Android 14) PocketAgent").get().build()) { r -> r.body?.string() ?: "" }
+                    ToolOutcome(com.pocketagent.app.util.WebSearch.render(q, com.pocketagent.app.util.WebSearch.parseDuckDuckGo(html, n)))
+                }
+                "web_fetch" -> {
+                    val u = a.s("url") ?: error("url required")
+                    Http.execute(Request.Builder().url(u).header("User-Agent", "Mozilla/5.0 (Linux; Android 14) PocketAgent").get().build()) { r ->
+                        val ct = r.header("Content-Type") ?: ""
+                        val body = r.body?.string() ?: ""
+                        if (!r.isSuccessful) ToolOutcome("HTTP ${r.code} for $u", true)
+                        else if (ct.contains("html") || body.trimStart().startsWith("<")) {
+                            val (title, text) = com.pocketagent.app.util.Readable.fromHtml(body)
+                            ToolOutcome((if (title.isNotBlank()) "# $title\n$u\n\n" else "$u\n\n") + com.pocketagent.app.util.Readable.page(text, a.i("start") ?: 0, 16_000))
+                        } else ToolOutcome(com.pocketagent.app.util.Readable.page(body, a.i("start") ?: 0, 16_000))
+                    }
+                }
+                "github_list_repos" -> {
+                    val acc = githubAccount() ?: throw IllegalStateException(NOT_CONNECTED)
+                    val f = a.s("filter")?.trim()?.lowercase().orEmpty()
+                    val list = GitHubApi(acc.token).repos().filter { f.isEmpty() || it.name.lowercase().contains(f) || it.fullName.lowercase().contains(f) }
+                    ToolOutcome(if (list.isEmpty()) "No repositories" + (if (f.isNotEmpty()) " matching '$f'" else "") + " for @${acc.login}."
+                        else "Repositories of @${acc.login}:\n" + list.take(100).joinToString("\n") { "${it.fullName}" + (if (it.private) " (private)" else "") + " · ${it.defaultBranch}" + (it.description?.let { d -> " — " + d.take(100) } ?: "") })
+                }
                 "git_status" -> { requireRepo(); ToolOutcome(GitService.status(root).render()) }
                 "git_diff" -> { requireRepo(); ToolOutcome(clip(GitService.diff(root, a.b("staged"), a.s("path")).ifBlank { "(no changes)" })) }
                 "git_commit" -> {
@@ -194,7 +226,7 @@ class ToolExecutor(
                     val acc = githubAccount()
                     val origin = GitService.originUrl(root) ?: return@withContext ToolOutcome("No 'origin' remote. Use git_setup with remote_url first.", true)
                     if (acc == null && GitService.parseGithub(origin) != null) return@withContext ToolOutcome(NOT_CONNECTED, true)
-                    if (!confirm("git push", com.pocketagent.app.util.ConfirmParts.withWhy(a.s("explanation")) + "Push branch '$branch' to\n$origin" + (acc?.let { "\nas @${it.login}" } ?: "") + " ?")) return@withContext ToolOutcome("User declined the push.", true)
+                    if (!confirm("git push", com.pocketagent.app.util.ConfirmParts.withWhy((a.s("summary") ?: a.s("explanation"))) + "Push branch '$branch' to\n$origin" + (acc?.let { "\nas @${it.login}" } ?: "") + " ?")) return@withContext ToolOutcome("User declined the push.", true)
                     ToolOutcome(GitService.push(root, acc?.token, branch))
                 }
                 "github_list_issues" -> {
@@ -257,8 +289,11 @@ class ToolExecutor(
                 }
                 else -> ext?.execute(name, a) ?: ToolOutcome("Unknown tool: $name", true)
             }
-        } catch (e: Exception) {
-            ToolOutcome("Error: ${e.javaClass.simpleName}: ${e.message}", true)
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e
+        } catch (e: Throwable) {
+            // v1.2: Errors too (e.g. ExceptionInInitializerError from a bad regex on Android ICU) go back to the model
+            com.pocketagent.app.util.AppErrors.log("ToolExecutor.$name", e)
+            ToolOutcome("Error: ${e.javaClass.simpleName}: ${e.message ?: e.cause?.message}", true)
         }
     }
 
@@ -309,7 +344,7 @@ class ToolExecutor(
         return clip(header + body)
     }
 
-    private fun globToRegex(g: String) = Regex("^" + g.replace(".", "\\.").replace("*", ".*").replace("?", ".") + "$", RegexOption.IGNORE_CASE)
+    private fun globToRegex(g: String) = Regex(com.pocketagent.app.util.SafeRegex.glob(g), RegexOption.IGNORE_CASE)
 
     private fun searchCode(a: JsonObject): String {
         val pat = a.s("pattern") ?: return "pattern required"
@@ -380,7 +415,7 @@ class ExtraTools(
             val rc = runCommand ?: return ToolOutcome("Command execution is unavailable.", true)
             val cwd = a.s("cwd") ?: "."
             val keep = a["keep_running"]?.let { (it as? JsonPrimitive)?.let { p -> p.booleanOrNull ?: (p.contentOrNull == "true") } ?: false } ?: false
-            if (!autoApproveCommands() && !confirm("run_command", com.pocketagent.app.util.ConfirmParts.message(engineName(), cwd, keep, cmd, a.s("explanation"), a.s("risk"))))
+            if (!autoApproveCommands() && !confirm("run_command", com.pocketagent.app.util.ConfirmParts.message(engineName(), cwd, keep, cmd, (a.s("summary") ?: a.s("explanation")), a.s("risk"))))
                 ToolOutcome("User declined to run the command.", true)
             else ToolOutcome(rc(cmd, cwd, a.i("timeout"), "agent", keep))
         }

@@ -73,7 +73,7 @@ class LiveRun(val running: Boolean, val status: String?, val streamText: String?
 @Composable
 fun RunBlock(
     key: Any, user: MessageEntity?, run: RunSummary, byId: Map<Long, MessageEntity>, live: LiveRun, detailsDefault: Boolean,
-    onContinue: (() -> Unit)?, answer: @Composable (MessageEntity) -> Unit,
+    onContinue: (() -> Unit)?, answer: @Composable (MessageEntity) -> Unit, onRetry: (() -> Unit)? = null,
 ) {
     val lang = uiLang()
     var expanded by rememberSaveable(key) { mutableStateOf(detailsDefault && live.running) }
@@ -88,7 +88,8 @@ fun RunBlock(
         run.connections.forEach { m -> byId[m.id]?.let { ConnectionCard(it) } }
         if (run.pending.isNotEmpty()) ApprovalCard(run.pending.mapNotNull { byId[it.id] })
         if (run.state == RunSummary.State.MAX_STEPS) MaxStepsCard(run.maxSteps ?: 0, onContinue)
-        if (run.state == RunSummary.State.FAILED && run.error != null) Text("⚠ " + run.error, style = MaterialTheme.typography.bodySmall,
+        if (run.state == RunSummary.State.FAILED && com.pocketagent.app.util.NetFail.isNet(run.error)) NetFailCard(com.pocketagent.app.util.NetFail.raw(run.error!!), onRetry)
+        else if (run.state == RunSummary.State.FAILED && run.error != null) Text("⚠ " + run.error, style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.error, modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
                 .background(MaterialTheme.colorScheme.error.copy(alpha = 0.08f)).padding(horizontal = 12.dp, vertical = 8.dp))
         run.answerId?.let { id -> byId[id]?.let { answer(it) } }
@@ -405,6 +406,26 @@ fun DiffDialog(msgs: List<MessageEntity>, onDismiss: () -> Unit) {
                     }
                 }
             }
+        }
+    }
+}
+
+/** v1.2: friendly "Connection lost" card with Retry (resumes from the failed step); the raw error is behind "Details". */
+@Composable
+private fun NetFailCard(raw: String, onRetry: (() -> Unit)?) {
+    var open by remember { mutableStateOf(false) }
+    GlassCard(Modifier.fillMaxWidth(), radius = 16.dp) {
+        Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(stringResource(R.string.net_failed_title), style = MaterialTheme.typography.titleSmall)
+                    Text(stringResource(R.string.net_failed_body), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                if (onRetry != null) { Spacer(Modifier.width(8.dp)); PillButton(stringResource(R.string.net_retry), onRetry, style = PillStyle.PRIMARY, small = true) }
+            }
+            Text((if (open) "▾ " else "▸ ") + stringResource(R.string.net_details), style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { open = !open }.padding(2.dp))
+            AnimatedVisibility(open) { Text(raw, fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
     }
 }

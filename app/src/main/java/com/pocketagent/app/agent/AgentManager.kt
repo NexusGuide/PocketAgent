@@ -119,6 +119,10 @@ class AgentManager(
         answerConfirm(true)
     }
 
+    /** Chats where the user chose "Always in this chat" for commands (until the app restarts). */
+    private val alwaysRunChats = java.util.concurrent.ConcurrentHashMap.newKeySet<Long>()
+    fun alwaysRunInChat(chatId: Long) { alwaysRunChats += chatId; answerConfirm(true) }
+
     private val confirmMutex = Mutex()
     /** The chat screen currently on screen (its approvals are shown inline as cards instead of a dialog). */
     val visibleChat = MutableStateFlow<Long?>(null)
@@ -135,10 +139,14 @@ class AgentManager(
         val cmd = if (title == "run_command" || title == "run_diagnostics") com.pocketagent.app.util.ConfirmParts.command(message) else null
         // optional: read-only commands (checked locally, never trusting the model's label) run without asking
         if (cmd != null && settings.state.value.autoApproveReadOnly && com.pocketagent.app.util.CommandSummary.isReadOnly(cmd.command)) return@withLock true
+        // "Always in this chat"
+        val cid0 = chatId ?: running.value.singleOrNull()
+        if (cmd != null && cid0 != null && cid0 in alwaysRunChats) return@withLock true
         val d = CompletableDeferred<Boolean>()
         val (why, _) = com.pocketagent.app.util.ConfirmParts.why(message)
         val cid = chatId ?: running.value.singleOrNull()
-        confirm.value = ConfirmRequest(title, message, d, cid, project, cmd?.command, cmd?.engine, cmd?.cwd, cmd?.explanation ?: why, cmd?.risk)
+        val risk = cmd?.risk ?: if (title == "git push" || title == "Pull Request") com.pocketagent.app.util.Risk.PUSHES else null
+        confirm.value = ConfirmRequest(title, message, d, cid, project, cmd?.command, cmd?.engine, cmd?.cwd, cmd?.explanation ?: why, risk)
         val prevStatus = cid?.let { status.value[it] }
         if (cid != null) status.update { it + (cid to "awaiting_approval") }
         beginWait(cid)
@@ -557,9 +565,15 @@ class AgentManager(
             } catch (e: CancellationException) {
                 outcome = "stopped"
                 withContext(NonCancellable) { dao.insertMessage(MessageEntity(chatId = chatId, role = "system", content = "⏹ stopped")) }
+            } catch (e: com.pocketagent.app.util.NetRetry.Exhausted) {
+                outcome = "failed"
+                // friendly card with Retry (raw text behind "Details")
+                dao.insertMessage(MessageEntity(chatId = chatId, role = "system", content = "⚠ " + com.pocketagent.app.util.NetFail.PREFIX + (e.cause?.message ?: e.message ?: ""), isError = true))
             } catch (e: Exception) {
                 outcome = "failed"
-                dao.insertMessage(MessageEntity(chatId = chatId, role = "system", content = "⚠ ${e.message ?: e.javaClass.simpleName}", isError = true))
+                val raw = e.message ?: e.javaClass.simpleName
+                val net = com.pocketagent.app.util.NetRetry.classify(e) != com.pocketagent.app.util.NetRetry.Kind.FATAL
+                dao.insertMessage(MessageEntity(chatId = chatId, role = "system", content = "⚠ " + (if (net) com.pocketagent.app.util.NetFail.PREFIX else "") + raw, isError = true))
             } finally {
                 withContext(NonCancellable) {
                     dao.messages(chatId).filter { it.changeStatus == "pending" && it.toolName == "request_connection" }.forEach {
@@ -671,9 +685,19 @@ class AgentManager(
         return out
     }
 
+    /** v1.2: repos the user names ("check the zirnevis repo") belong to the connected account → GitHub API, not a web page. */
+    private fun githubHint(): String {
+        val login = secure.githubLogin
+        return if (login != null && secure.githubAccounts.value.isNotEmpty())
+            "GitHub is connected as @$login. When the user mentions a repository by name (e.g. \"check the zirnevis repo\"), it is one of @$login's repos: find it with github_list_repos and read it with github_read_repo (API, works for private repos). Never send the user to github.com and never use fetch_url/web_fetch for github.com."
+        else "GitHub is not connected. If the user asks about one of their GitHub repositories, call request_connection with kind=github first (public repos can be read with github_read_repo after that)."
+    }
+
     private fun generalPrompt(): String = buildString {
         appendLine("You are Pocket Agent, a helpful, precise AI assistant in a mobile chat app. Reply in the user's language. Use Markdown; put code in fenced blocks with a language tag.")
         appendLine("If the user wants to connect an AI provider key, GitHub or another secret, call request_connection (a secure card); never ask them to paste keys or tokens into the chat.")
+        appendLine(githubHint())
+        appendLine("For documentation or facts from the web use web_search, then web_fetch to read a page.")
         val g = memory.read("global", null).take(3000)
         if (g.isNotBlank()) { appendLine(); appendLine("# What the user asked you to remember"); appendLine(g) }
         settings.state.value.globalRules.takeIf { it.isNotBlank() }?.let { appendLine(); appendLine("# User rules"); appendLine(it) }
@@ -705,8 +729,9 @@ class AgentManager(
             if (mcpCount > 0) appendLine("MCP tools (named server__tool) are available from the user's MCP servers.")
             appendLine("Secrets: when a task needs a missing or rejected API key, token or GitHub login, call request_connection (the user enters it in a secure card; you get only the test result). Never ask for secrets in chat and never print them.")
             appendLine("GitHub: after an account is connected call git_setup (sets the repo's git name/email and, if you know it, remote_url), commit with git_commit; git_push and PRs always ask the user for approval.")
+            appendLine(githubHint())
             appendLine("To look at a GitHub repository (e.g. one of the connected user's repos), use github_read_repo (GitHub API with the connected account: file tree, README, files) instead of fetch_url on github.com pages; clone it only when you need to run or change it.")
-            appendLine("Commands: every run_command needs `explanation` — one or two plain, non-technical sentences in the user's conversation language saying what it does and why (the user may not read shell) — and `risk` (read_only | changes_files | network | deletes). Prefer small, single-purpose commands (one thing per call); do not chain many unrelated commands with `echo ===X===` separators. Use read_file / list_dir / search_code instead of cat / ls / grep. File writes, deletes and git_push also take a short `explanation`.")
+            appendLine("Approvals: every run_command, write_file, delete_file, edit_file and git_push needs `summary` — one or two short, plain, non-technical sentences in the SAME language as the user's last message (Persian if they write Persian), saying what will happen and why, for someone who does not read code, e.g. \"I'll download the zirnevis project into a new folder and list its files, branches and tests. Nothing gets changed.\" run_command also takes `risk` (read_only | changes_files | network | deletes). Prefer small, single-purpose commands (one thing per call); do not chain many unrelated commands with `echo ===X===` separators. Use read_file / list_dir / search_code instead of cat / ls / grep. File writes, deletes and git_push also take a short `explanation`.")
             appendLine("Never end a turn by only announcing what you will do: do it with tools in the same turn, or give the final answer / ask a question.")
             appendLine("For a GitHub issue task: read the issue, create a branch (e.g. fix/issue-N), make the changes, git_commit, then github_create_pr with 'Fixes #N' in the body.")
             if (!isSub && mode != AgentMode.ASK) appendLine("For large tasks you can delegate independent parts with spawn_subagent (they run in parallel).")
@@ -888,11 +913,10 @@ class AgentManager(
             val history = io.history()
             val general = isGeneral(chat.projectName)
             val routes: Map<String, McpRoute> = if (mode == AgentMode.AGENT && !general) try { mcp.agentTools() } catch (e: Exception) { emptyMap() } else emptyMap()
-            val tools = if (general) ToolSpecs.all.filter { it.name == "request_connection" } else ToolSpecs.forMode(mode).filter { !isSub || (it.name != "spawn_subagent" && it.name != "request_connection") } + mcp.specs(routes)
-            io.setStatus("thinking"); io.beginStream()
-            val result = try {
-                client.complete(LlmRequest(model, if (general) generalPrompt() else systemPrompt(chat, mode, isSub, history, routes.size), history, tools)) { io.onDelta(it) }
-            } finally { io.endStream() }
+            val tools = if (general) ToolSpecs.all.filter { it.name in GENERAL_TOOLS } else ToolSpecs.forMode(mode).filter { !isSub || (it.name != "spawn_subagent" && it.name != "request_connection") } + mcp.specs(routes)
+            io.setStatus("thinking")
+            val sys = if (general) generalPrompt() else systemPrompt(chat, mode, isSub, history, routes.size)
+            val result = callModel(io, chatId, isSub, chat, client, model, sys, history, tools)
             io.onAssistant(result)
             if (result.text.isNotBlank()) lastText = result.text
             if (result.toolCalls.isEmpty()) {
@@ -924,6 +948,53 @@ class AgentManager(
         }
         if (isSub) io.note("⚠ max steps ($maxSteps) reached") else io.note(com.pocketagent.app.util.StepLimit.marker(maxSteps))
         return lastText
+    }
+
+    /**
+     * v1.2: one model call that survives a flaky network — transient errors are retried with backoff, an offline phone waits
+     * for a validated network ("Waiting for connection…"), a dropped stream is re-issued for the same step (nothing of it was
+     * stored yet). Out of credit → switches the chat to the fallback model (Settings → Models) once.
+     */
+    private suspend fun callModel(io: LoopIo, chatId: Long, isSub: Boolean, chat0: ChatEntity, client0: LlmClient, model0: String,
+                                  sys: String, history: List<LlmMessage>, tools: List<ToolSpec>): LlmResult {
+        var client = client0; var model = model0; var switched = false
+        val hooks = object : com.pocketagent.app.util.NetRetry.Hooks {
+            override fun online() = com.pocketagent.app.util.Connectivity.online.value
+            override suspend fun awaitOnline() = com.pocketagent.app.util.Connectivity.awaitOnline()
+            override fun waiting(attempt: Int, delayMs: Long, offline: Boolean, error: Throwable) {
+                io.setStatus(if (offline) "waiting_network" else "retrying")
+                if (!isSub) statusArgs.update { it + (chatId to (delayMs / 1000).toString()) }
+            }
+            override fun resumed() { io.setStatus("thinking") }
+        }
+        while (true) {
+            try {
+                val c = client; val m = model
+                return com.pocketagent.app.util.NetRetry.run(hooks) {
+                    io.beginStream()
+                    try { c.complete(LlmRequest(m, sys, history, tools)) { io.onDelta(it) } } finally { io.endStream() }
+                }.also { r -> recordUsage(chatId, m, r) }
+            } catch (e: LlmException) {
+                val st = settings.state.value
+                val fb = secure.provider(st.fallbackProvider.ifBlank { null })
+                if (switched || fb == null || !com.pocketagent.app.llm.Pricing.isQuotaError(e.message)) throw e
+                switched = true
+                client = LlmClients.forProvider(fb); model = st.fallbackModel.ifBlank { fb.model }
+                if (!isSub) {
+                    dao.chat(chatId)?.let { dao.updateChat(it.copy(providerId = fb.id, model = model)) }
+                    io.note("↪ " + (if (com.pocketagent.app.util.Bidi.isRtl(dao.messages(chatId).lastOrNull { it.role == "user" }?.content ?: "") == true) "اعتبار مدل تمام شد؛ ادامه با $model (${fb.name})" else "Out of credit — continuing with $model (${fb.name})"))
+                }
+            }
+        }
+    }
+
+    /** Usage & cost per provider (Settings → Usage) — cost estimated from the price table. */
+    private fun recordUsage(chatId: Long, model: String, r: LlmResult) {
+        scope.launch {
+            val c = dao.chat(chatId) ?: return@launch
+            val pid = c.providerId ?: secure.providers.value.firstOrNull()?.id ?: return@launch
+            settings.addUsage(pid, r.inputTokens, r.outputTokens, com.pocketagent.app.llm.Pricing.costMicros(model, r.inputTokens, r.outputTokens))
+        }
     }
 
     /** v1.2 hotfix: a tool that throws (anything but cancellation) becomes an error result for the model instead of ending the run / crashing. */
@@ -1002,6 +1073,8 @@ class AgentManager(
         const val NEW_CHAT = ""
         /** projectName of general (non-project) chats in the Chat section. Not a valid project name. */
         const val GENERAL = ":chat"
+        /** Tools of general (non-project) chats: connections, the connected GitHub account and the web — all read-only. */
+        val GENERAL_TOOLS = setOf("request_connection", "github_list_repos", "github_read_repo", "web_search", "web_fetch")
         fun isGeneral(project: String) = project == GENERAL
     }
 }

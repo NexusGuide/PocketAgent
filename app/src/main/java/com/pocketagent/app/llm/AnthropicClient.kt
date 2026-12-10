@@ -71,7 +71,7 @@ class AnthropicClient(private val p: ProviderConfig) : LlmClient {
             .header("Accept", "text/event-stream")
             .post(AppJson.encodeToString(JsonObject.serializer(), bodyObj).toRequestBody("application/json".toMediaType())).build()
         return Http.execute(request) { resp ->
-            if (!resp.isSuccessful) throw LlmException(Http.errorText(resp))
+            if (!resp.isSuccessful) throw Http.httpError(resp)
             val blocks = sortedMapOf<Int, Block>()
             var inTok = 0L; var outTok = 0L; var stop: String? = null
             Http.readSse(resp) { _, data ->
@@ -115,7 +115,7 @@ class AnthropicClient(private val p: ProviderConfig) : LlmClient {
     override suspend fun listModels(): List<String> {
         val request = Request.Builder().url("$base/models?limit=100").auth().get().build()
         return Http.execute(request) { resp ->
-            if (!resp.isSuccessful) throw LlmException(Http.errorText(resp))
+            if (!resp.isSuccessful) throw Http.httpError(resp)
             val arr = AppJson.parseToJsonElement(resp.body!!.string()).jsonObject["data"] as? JsonArray ?: JsonArray(emptyList())
             arr.mapNotNull { it.jsonObject["id"]?.jsonPrimitive?.contentOrNull }
         }

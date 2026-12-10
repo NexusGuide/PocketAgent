@@ -28,6 +28,7 @@ fun AdvancedSettingsScreen(nav: NavController) {
     val s by app.settings.state.collectAsStateWithLifecycle()
     val providers by app.secure.providers.collectAsStateWithLifecycle()
     var pickAc by remember { mutableStateOf(false) }
+    var pickFb by remember { mutableStateOf(false) }
     var pickEmb by remember { mutableStateOf(false) }
     Scaffold(topBar = { PaTopBar(title = { Text(stringResource(R.string.agent_editor)) }, navigationIcon = { BackButton { nav.popBackStack() } }) }) { pad ->
         Column(Modifier.padding(pad).fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -68,7 +69,30 @@ fun AdvancedSettingsScreen(nav: NavController) {
             Text(stringResource(R.string.context_limit_desc), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Slider(s.contextTokens.toFloat(), { v -> app.settings.update { it.copy(contextTokens = (v / 4000).roundToInt() * 4000) } }, valueRange = 8000f..200000f)
 
+            Section(stringResource(R.string.settings_network))
+            Text(stringResource(R.string.settings_network_hint), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(stringResource(R.string.settings_connect_timeout) + ": " + s.netConnectTimeout)
+            Slider(s.netConnectTimeout.toFloat(), { v -> app.settings.update { it.copy(netConnectTimeout = (v / 5).roundToInt() * 5) }; com.pocketagent.app.llm.Http.configure(app.settings.state.value.netConnectTimeout, app.settings.state.value.netReadTimeout) }, valueRange = 5f..60f)
+            Text(stringResource(R.string.settings_read_timeout) + ": " + s.netReadTimeout)
+            Slider(s.netReadTimeout.toFloat(), { v -> app.settings.update { it.copy(netReadTimeout = (v / 15).roundToInt() * 15) }; com.pocketagent.app.llm.Http.configure(app.settings.state.value.netConnectTimeout, app.settings.state.value.netReadTimeout) }, valueRange = 30f..600f)
+
+            Section(stringResource(R.string.fallback_model))
+            Text(stringResource(R.string.fallback_model_desc), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                OutlinedButton(onClick = { pickFb = true }, modifier = Modifier.weight(1f)) {
+                    Text(providers.firstOrNull { it.id == s.fallbackProvider }?.name?.let { "$it · ${s.fallbackModel}" } ?: stringResource(R.string.none))
+                }
+                if (s.fallbackProvider.isNotBlank()) TextButton(onClick = { app.settings.update { it.copy(fallbackProvider = "", fallbackModel = "") } }) { Text(stringResource(R.string.clear)) }
+            }
+
             Section(stringResource(R.string.editor))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(stringResource(R.string.fim_autocomplete))
+                    Text(stringResource(R.string.fim_autocomplete_desc), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Switch(s.fimAutocomplete, { v -> app.settings.update { it.copy(fimAutocomplete = v) } })
+            }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text(stringResource(R.string.ai_autocomplete))
@@ -111,6 +135,9 @@ fun AdvancedSettingsScreen(nav: NavController) {
     }
     if (pickAc) ModelPickerDialog(s.autocompleteProvider, s.autocompleteModel, onDismiss = { pickAc = false }) { pid, m ->
         pickAc = false; app.settings.update { it.copy(autocompleteProvider = pid, autocompleteModel = m) }
+    }
+    if (pickFb) ModelPickerDialog(s.fallbackProvider, s.fallbackModel, onDismiss = { pickFb = false }) { pid, m ->
+        pickFb = false; app.settings.update { it.copy(fallbackProvider = pid, fallbackModel = m) }
     }
     if (pickEmb) ModelPickerDialog(s.embedProvider, s.embedModel.ifBlank { "text-embedding-3-small" }, onDismiss = { pickEmb = false }) { pid, m ->
         pickEmb = false; app.settings.update { it.copy(embedProvider = pid, embedModel = m) }

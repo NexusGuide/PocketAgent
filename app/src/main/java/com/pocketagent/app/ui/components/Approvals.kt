@@ -8,6 +8,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -73,6 +74,7 @@ private fun RiskChip(r: Risk) {
         Risk.CHANGES_FILES -> stringResource(R.string.risk_changes_files) to Color(0xFFE0A030)
         Risk.NETWORK -> stringResource(R.string.risk_network) to Color(0xFF5AA9FF)
         Risk.DELETES -> stringResource(R.string.risk_deletes) to MaterialTheme.colorScheme.error
+        Risk.PUSHES -> stringResource(R.string.risk_pushes) to Color(0xFFB57CFF)
     }
     Box(Modifier.clip(RoundedCornerShape(50)).background(color.copy(alpha = 0.16f)).padding(horizontal = 9.dp, vertical = 3.dp)) {
         Text(label, color = color, fontSize = 11.sp, fontWeight = FontWeight.Medium)
@@ -97,23 +99,25 @@ fun ConfirmRequestCard(c: ConfirmRequest, modifier: Modifier = Modifier) {
         else (CommandSummary.risks(localParts) + listOfNotNull(c.risk)).let { s -> if (s.size > 1) s - Risk.READ_ONLY else s }.sortedBy { it.ordinal }
     }
     val details = if (isCmd) c.command!! else com.pocketagent.app.util.ConfirmParts.why(c.message).second
+    PersianIf(fa) {
     GlassCard(modifier.fillMaxWidth(), radius = 18.dp) {
-        Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.padding(horizontal = 16.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            // v1.2: plain-language first — title, the model's summary big, then risk chips; the command is hidden by default
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(if (isCmd) "›_" else "!", color = g.accent.primary, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, fontSize = 14.sp)
-                Spacer(Modifier.width(8.dp))
-                Text(confirmTitle(c.title), style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
-                if (isCmd && c.engine != null) Ltr {
-                    Text(c.engine + (c.cwd?.takeIf { it != "." }?.let { " · $it" } ?: ""), fontSize = 10.sp, fontFamily = FontFamily.Monospace,
-                        color = MaterialTheme.colorScheme.outline, maxLines = 1)
+                Text(confirmTitle(c.title), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+                if (isCmd && c.cwd != null) Ltr {
+                    Box(Modifier.clip(RoundedCornerShape(50)).background(g.card).padding(horizontal = 8.dp, vertical = 2.dp)) {
+                        Text("📁 " + (c.cwd.takeIf { it != "." } ?: "./"), fontSize = 10.sp, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.outline, maxLines = 1)
+                    }
                 }
             }
             when {
-                !c.explanation.isNullOrBlank() -> Text(c.explanation, style = MaterialTheme.typography.bodyMedium.copy(textDirection = androidx.compose.ui.text.style.TextDirection.Content))
+                !c.explanation.isNullOrBlank() -> Text(c.explanation, style = MaterialTheme.typography.titleMedium.copy(textDirection = androidx.compose.ui.text.style.TextDirection.Content))
                 isCmd -> {
-                    // no explanation from the model: explain the command locally
-                    Text(stringResource(R.string.approve_steps), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    CommandSummary.bullets(c.command!!, fa).forEach { b -> Text("•  $b", style = MaterialTheme.typography.bodyMedium) }
+                    // no summary from the model: explain the command locally
+                    val bullets = CommandSummary.bullets(c.command!!, fa)
+                    Text(bullets.firstOrNull() ?: stringResource(R.string.approve_steps), style = MaterialTheme.typography.titleMedium)
+                    bullets.drop(1).forEach { b -> Text("•  $b", style = MaterialTheme.typography.bodyMedium) }
                 }
             }
             if (risks.isNotEmpty()) Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) { risks.forEach { RiskChip(it) } }
@@ -121,17 +125,32 @@ fun ConfirmRequestCard(c: ConfirmRequest, modifier: Modifier = Modifier) {
                 Text((if (open) "▾ " else "▸ ") + stringResource(if (open) R.string.approve_hide_cmd else R.string.approve_show_cmd),
                     style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { open = !open }.padding(vertical = 2.dp, horizontal = 2.dp))
-                AnimatedVisibility(open) { Box(Modifier.heightIn(max = 240.dp).verticalScroll(rememberScrollState())) { CodeBlock(details, maxChars = 8000) } }
+                AnimatedVisibility(open) {
+                    Column {
+                        var all by remember(c) { mutableStateOf(false) }
+                        val lines = remember(details) { if (isCmd) com.pocketagent.app.util.ShellPretty.lines(details) else details.lines() }
+                        val shown = if (all || lines.size <= 6) lines else lines.take(6)
+                        Box(Modifier.heightIn(max = 260.dp).verticalScroll(rememberScrollState())) {
+                            if (isCmd) Ltr { Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(g.card).horizontalScroll(rememberScrollState()).padding(10.dp)) {
+                                Text(com.pocketagent.app.ui.components.shellAnnotated(shown.joinToString("\n")), fontFamily = FontFamily.Monospace, fontSize = 12.sp, lineHeight = 17.sp, softWrap = false)
+                            } } else CodeBlock(shown.joinToString("\n"), maxChars = 8000)
+                        }
+                        if (!all && lines.size > 6) TextButton(onClick = { all = true }, contentPadding = PaddingValues(horizontal = 4.dp)) {
+                            Text(stringResource(R.string.approve_show_all, lines.size), fontSize = 12.sp)
+                        }
+                    }
+                }
             }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                PillButton(stringResource(R.string.approve_cancel), { app.agent.answerConfirm(false) }, style = PillStyle.GHOST, small = true)
                 PillButton(stringResource(if (isCmd) R.string.approve_run else R.string.approve_ok), { app.agent.answerConfirm(true) }, style = PillStyle.PRIMARY, small = true)
-                PillButton(stringResource(R.string.cancel), { app.agent.answerConfirm(false) }, style = PillStyle.GHOST, small = true)
                 Spacer(Modifier.weight(1f))
-                if (isCmd && c.project != null) TextButton(onClick = { app.agent.alwaysRunCommands(c.project) }, contentPadding = PaddingValues(horizontal = 6.dp)) {
-                    Text(stringResource(R.string.approve_always), fontSize = 12.sp)
+                if (isCmd && c.chatId != null) TextButton(onClick = { app.agent.alwaysRunInChat(c.chatId) }, contentPadding = PaddingValues(horizontal = 6.dp)) {
+                    Text(stringResource(R.string.approve_always_chat), fontSize = 12.sp)
                 }
             }
         }
+    }
     }
 }
 
@@ -160,6 +179,32 @@ fun CrashNotice(file: File, onDone: () -> Unit) {
                         Spacer(Modifier.weight(1f))
                         TextButton(onClick = onDone) { Text(stringResource(R.string.crash_close)) }
                     }
+                }
+            }
+        }
+    }
+}
+
+/** Shell syntax colouring for the approval card's command block. */
+@Composable
+fun shellAnnotated(text: String): androidx.compose.ui.text.AnnotatedString {
+    val cs = MaterialTheme.colorScheme
+    val g = LocalGlass.current
+    return remember(text, cs) {
+        androidx.compose.ui.text.buildAnnotatedString {
+            text.lines().forEachIndexed { n, line ->
+                if (n > 0) append('\n')
+                com.pocketagent.app.util.ShellPretty.tokens(line).forEach { (s, t) ->
+                    val col = when (t) {
+                        com.pocketagent.app.util.ShellPretty.Tok.COMMAND -> g.accent.primary
+                        com.pocketagent.app.util.ShellPretty.Tok.FLAG -> Color(0xFF8FB8FF)
+                        com.pocketagent.app.util.ShellPretty.Tok.STRING -> Color(0xFF7FD69A)
+                        com.pocketagent.app.util.ShellPretty.Tok.OPERATOR -> Color(0xFFE0A030)
+                        com.pocketagent.app.util.ShellPretty.Tok.VARIABLE -> Color(0xFFD99BFF)
+                        com.pocketagent.app.util.ShellPretty.Tok.COMMENT -> cs.outline
+                        com.pocketagent.app.util.ShellPretty.Tok.TEXT -> cs.onSurface
+                    }
+                    pushStyle(androidx.compose.ui.text.SpanStyle(color = col)); append(s); pop()
                 }
             }
         }

@@ -143,10 +143,11 @@ class AgentService : Service() {
             editing = c.getString(R.string.notif_editing), reading = c.getString(R.string.notif_reading), searching = c.getString(R.string.notif_searching),
             awaitingApproval = c.getString(R.string.status_awaiting), awaitingConnection = c.getString(R.string.status_awaiting_connection),
             subagents = c.getString(R.string.status_subagents), compacting = c.getString(R.string.status_compacting),
+            waitingNetwork = c.getString(R.string.status_waiting_network), retrying = c.getString(R.string.status_retrying),
         )
 
         /** Returns false when Android refused to start the service (background-start limits). */
-        fun ensureStarted(c: Context): Boolean = try { ContextCompat.startForegroundService(c, Intent(c, AgentService::class.java)); true } catch (_: Exception) { false }
+        fun ensureStarted(c: Context): Boolean = try { ContextCompat.startForegroundService(c, Intent(c, AgentService::class.java)); true } catch (e: Throwable) { com.pocketagent.app.util.AppErrors.log("AgentService.ensureStarted", e); false }
 
         private fun replyAction(c: Context, chatId: Long): NotificationCompat.Action {
             val ri = RemoteInput.Builder(KEY_REPLY).setLabel(c.getString(R.string.notif_reply_hint)).build()

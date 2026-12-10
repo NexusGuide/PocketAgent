@@ -58,7 +58,7 @@ data class LlmResult(
     val stopReason: String?,
 )
 
-class LlmException(message: String) : Exception(message)
+class LlmException(message: String, val code: Int? = null, val retryAfterSec: Long? = null) : Exception(message)
 
 interface LlmClient {
     /** Streams a completion; [onDelta] receives text chunks as they arrive. */

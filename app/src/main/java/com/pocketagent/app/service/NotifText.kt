@@ -8,6 +8,7 @@ object NotifText {
     data class Words(
         val thinking: String, val running: String, val editing: String, val reading: String, val searching: String,
         val awaitingApproval: String, val awaitingConnection: String, val subagents: String, val compacting: String,
+        val waitingNetwork: String = "Waiting for connection…", val retrying: String = "Reconnecting…",
     )
 
     /**
@@ -20,6 +21,8 @@ object NotifText {
         "awaiting_connection" -> w.awaitingConnection
         "subagents" -> w.subagents
         "compacting" -> w.compacting
+        "waiting_network" -> w.waitingNetwork
+        "retrying" -> w.retrying
         "run_command", "run_diagnostics", "install_package" ->
             (command ?: CommandDisplay.fromToolArgs(status, args))?.let { "$ " + it.lineSequence().first().take(80) } ?: w.running
         "write_file", "edit_file", "delete_file" -> w.editing + (path(args)?.let { " $it" } ?: "")
@@ -39,7 +42,7 @@ object NotifText {
             .filter { it.isNotBlank() }
             .joinToString(" ")
             .replace(Regex("\\*\\*|__|`"), "")
-            .replace(Regex("\\[([^\\]]+)]\\([^)]+\\)"), "$1")
+            .replace(Regex("\\[([^\\]]+)\\]\\([^)]+\\)"), "$1")
             .replace(Regex("\\s+"), " ").trim()
         if (plain.length <= max) return plain
         val cut = plain.substring(0, max)

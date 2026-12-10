@@ -65,7 +65,7 @@ object Markdown {
                             if (items.isNotEmpty() && depth == 0 && ordered != items.first().ordered) break
                             var text = m.groupValues[4]
                             var checked: Boolean? = null
-                            Regex("^\\[([ xX])]\\s+").find(text)?.let { c -> checked = c.groupValues[1] != " "; text = text.substring(c.range.last + 1) }
+                            Regex("^\\[([ xX])\\]\\s+").find(text)?.let { c -> checked = c.groupValues[1] != " "; text = text.substring(c.range.last + 1) }
                             items += Item(m.groupValues[3].isNotEmpty(), m.groupValues[3].toIntOrNull() ?: 0, m.groupValues[1].replace("\t", "    ").length / 2, text, checked)
                             i++
                         } else if (lines[i].isNotBlank() && lines[i].startsWith("  ") && items.isNotEmpty()) {
@@ -116,7 +116,7 @@ object Markdown {
                     } else { sb.append(c); i++ }
                 }
                 c == '[' -> {
-                    val m = Regex("^\\[([^\\]]+)]\\(([^)\\s]+)(?:\\s+\"[^\"]*\")?\\)").find(src.substring(i))
+                    val m = Regex("^\\[([^\\]]+)\\]\\(([^)\\s]+)(?:\\s+\"[^\"]*\")?\\)").find(src.substring(i))
                     if (m != null) { val inner = inline(m.groupValues[1]); val s = sb.length; append(sb, spans, inner); spans += Span(s, sb.length, Style.LINK, m.groupValues[2]); i += m.value.length }
                     else { sb.append(c); i++ }
                 }

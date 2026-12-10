@@ -5,27 +5,18 @@ package com.pocketagent.app.util
 
 /** "Allow background work" tip in chat. */
 object BgTip {
-    enum class Action { BATTERY, AUTOSTART, NONE }
-
     /**
-     * Battery exemption is read from PowerManager on every resume; MIUI/HyperOS autostart cannot be read, so it counts
-     * as done once the user came back from its settings page. × hides the card for good.
+     * v1.2: shown only while Android still battery-optimizes the app (PowerManager.isIgnoringBatteryOptimizations, re-read
+     * on every resume). MIUI/HyperOS Autostart cannot be detected, so it is only offered as a secondary link and never
+     * keeps the card on screen. × hides it for good.
      */
-    fun shouldShow(dismissed: Boolean, batteryOk: Boolean, needsAutostart: Boolean, autostartDone: Boolean): Boolean =
-        !dismissed && next(batteryOk, needsAutostart, autostartDone) != Action.NONE
-
-    fun next(batteryOk: Boolean, needsAutostart: Boolean, autostartDone: Boolean): Action = when {
-        !batteryOk -> Action.BATTERY
-        needsAutostart && !autostartDone -> Action.AUTOSTART
-        else -> Action.NONE
-    }
-
-    /** Called on resume: the autostart page was opened before → mark autostart as done (persisted by the caller). */
-    fun autostartDoneAfterResume(openedAutostartPage: Boolean, autostartDone: Boolean) = autostartDone || openedAutostartPage
+    fun shouldShow(dismissed: Boolean, batteryOk: Boolean): Boolean = !dismissed && !batteryOk
+    /** Secondary "Autostart" link: only on Xiaomi phones. */
+    fun showAutostartLink(isXiaomi: Boolean): Boolean = isXiaomi
 }
 
 /** What a command can do, for the approval card's chips. */
-enum class Risk { READ_ONLY, CHANGES_FILES, NETWORK, DELETES;
+enum class Risk { READ_ONLY, CHANGES_FILES, NETWORK, DELETES, PUSHES;
     companion object {
         /** Model-given level: "read-only" / "read_only" / "changes files" / "network" / "deletes" (also Persian words). */
         fun parse(s: String?): Risk? {
@@ -34,6 +25,7 @@ enum class Risk { READ_ONLY, CHANGES_FILES, NETWORK, DELETES;
                 t.isEmpty() -> null
                 t.startsWith("read") || t.contains("خواندن") -> READ_ONLY
                 t.startsWith("delete") || t.contains("حذف") -> DELETES
+                t.startsWith("push") || t.contains("ارسال") -> PUSHES
                 t.startsWith("net") || t.contains("اینترنت") || t.contains("شبکه") -> NETWORK
                 t.startsWith("change") || t.startsWith("write") || t.contains("تغییر") -> CHANGES_FILES
                 else -> null
@@ -117,7 +109,7 @@ object CommandSummary {
                 "branch" -> if (args.drop(1).any { it == "-d" || it == "-D" }) t("حذف شاخه", "Delete a branch", D) else t("دیدن شاخه‌ها", "List branches", R)
                 "remote" -> t("دیدن آدرس ریپو", "See the repo address", R)
                 "pull", "fetch" -> t("گرفتن تغییرات تازه از گیت‌هاب", "Get new changes from GitHub", N + C)
-                "push" -> t("فرستادن تغییرات به گیت‌هاب", "Send changes to GitHub", N)
+                "push" -> t("فرستادن تغییرات به گیت‌هاب", "Send changes to GitHub", setOf(Risk.PUSHES))
                 "commit" -> t("ثبت تغییرات", "Save a commit", C)
                 "add" -> t("آماده کردن تغییرات برای ثبت", "Stage changes", C)
                 "checkout", "switch" -> t("رفتن به شاخهٔ دیگر", "Switch branch", C)
@@ -263,6 +255,6 @@ object ConfirmParts {
 object ToolArgs {
     /** The `explanation` argument of a tool call, if the model gave one. */
     fun explanation(argsJson: String?): String? = argsJson?.let {
-        runCatching { (kotlinx.serialization.json.Json.parseToJsonElement(it) as? kotlinx.serialization.json.JsonObject)?.get("explanation") }.getOrNull()
+        runCatching { (kotlinx.serialization.json.Json.parseToJsonElement(it) as? kotlinx.serialization.json.JsonObject)?.let { o -> o["summary"] ?: o["explanation"] } }.getOrNull()
     }?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.takeIf { p -> p.isString }?.content?.trim()?.ifEmpty { null } }
 }

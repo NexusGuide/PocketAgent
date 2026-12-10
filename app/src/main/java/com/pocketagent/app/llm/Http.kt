@@ -8,12 +8,44 @@ import okhttp3.Response
 import java.util.concurrent.TimeUnit
 
 object Http {
-    val client: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(30, TimeUnit.SECONDS)
-        .readTimeout(180, TimeUnit.SECONDS)
+    @Volatile var client: OkHttpClient = build(20, 120)
+        private set
+
+    private fun build(connectSec: Int, readSec: Int): OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(connectSec.coerceIn(5, 120).toLong(), TimeUnit.SECONDS)
+        .readTimeout(readSec.coerceIn(15, 600).toLong(), TimeUnit.SECONDS)
         .writeTimeout(60, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
+        .addInterceptor(ConnectRetryInterceptor())
         .build()
+
+    /** v1.2: timeouts from Settings → Network (defaults connect 20 s, read 120 s). */
+    fun configure(connectSec: Int, readSec: Int) { client = build(connectSec, readSec) }
+
+    /**
+     * Retries a request whose connection could not be set up (DNS failure, refused, TLS handshake reset — nothing was sent),
+     * and idempotent GET/HEAD on 429/502/503/504, up to 3 times with 2/4/8 s backoff. Longer outages are handled by the agent loop.
+     */
+    class ConnectRetryInterceptor : okhttp3.Interceptor {
+        override fun intercept(chain: okhttp3.Interceptor.Chain): Response {
+            val req = chain.request()
+            var attempt = 0
+            while (true) {
+                attempt++
+                try {
+                    val resp = chain.proceed(req)
+                    if (attempt <= 3 && (req.method == "GET" || req.method == "HEAD") && resp.code in setOf(429, 502, 503, 504)) {
+                        resp.close(); Thread.sleep(2000L shl (attempt - 1)); continue
+                    }
+                    return resp
+                } catch (e: java.io.IOException) {
+                    val setup = e is java.net.UnknownHostException || e is java.net.ConnectException || e is javax.net.ssl.SSLHandshakeException
+                    if (!setup || attempt > 3 || chain.call().isCanceled()) throw e
+                    try { Thread.sleep(2000L shl (attempt - 1)) } catch (ie: InterruptedException) { throw e }
+                }
+            }
+        }
+    }
 
     /**
      * Executes a blocking call on IO and cancels the underlying socket when the coroutine is cancelled
@@ -54,6 +86,10 @@ object Http {
         }
         if (data.isNotEmpty()) onData(event, data.toString())
     }
+
+    /** An HTTP error as an [LlmException] with its status code and Retry-After (for the retry logic). */
+    fun httpError(resp: Response): LlmException =
+        LlmException(errorText(resp), resp.code, resp.header("Retry-After")?.trim()?.toLongOrNull())
 
     fun errorText(resp: Response): String {
         val body = try { resp.body?.string()?.take(1500) } catch (e: Exception) { null }

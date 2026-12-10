@@ -45,6 +45,8 @@ class PocketAgentApp : Application() {
         }
         instance = this
         settings = SettingsStore(this)
+        com.pocketagent.app.util.Connectivity.init(this)
+        settings.state.value.let { com.pocketagent.app.llm.Http.configure(it.netConnectTimeout, it.netReadTimeout) }
         secure = SecureStore(this)
         db = AppDatabase.build(this)
         projects = ProjectRepo(this, settings)

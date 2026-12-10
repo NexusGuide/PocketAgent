@@ -113,6 +113,8 @@ object StepLabels {
             "awaiting_connection" -> if (fa) "منتظر اتصال…" else "Waiting for a connection…"
             "subagents", "spawn_subagent" -> if (fa) "زیرایجنت‌ها در حال کارند…" else "Sub-agents working…"
             "compacting" -> if (fa) "در حال خلاصه‌سازی گفتگو…" else "Compacting the chat…"
+            "waiting_network" -> if (fa) "منتظر اتصال اینترنت…" else "Waiting for connection…"
+            "retrying" -> if (fa) "اتصال قطع شد — دوباره تلاش می‌کنم…" else "Connection dropped — retrying…"
             else -> when {
                 status.startsWith("git_") || status.startsWith("github_") -> if (fa) "کار با گیت…" else "Working with git…"
                 status.startsWith("memory_") || status == "load_skill" -> if (fa) "در حال آماده‌سازی…" else "Preparing…"

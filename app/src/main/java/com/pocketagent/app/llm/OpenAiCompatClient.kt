@@ -87,7 +87,7 @@ class OpenAiCompatClient(private val p: ProviderConfig) : LlmClient {
             .header("Accept", "text/event-stream")
             .post(body.toRequestBody("application/json".toMediaType())).build()
         return Http.execute(request) { resp ->
-            if (!resp.isSuccessful) throw LlmException(Http.errorText(resp))
+            if (!resp.isSuccessful) throw Http.httpError(resp)
             val text = StringBuilder()
             val calls = sortedMapOf<Int, PartialCall>()
             var inTok = 0L; var outTok = 0L; var finish: String? = null
@@ -127,7 +127,7 @@ class OpenAiCompatClient(private val p: ProviderConfig) : LlmClient {
     override suspend fun listModels(): List<String> {
         val request = Request.Builder().url("$base/models").auth().get().build()
         return Http.execute(request) { resp ->
-            if (!resp.isSuccessful) throw LlmException(Http.errorText(resp))
+            if (!resp.isSuccessful) throw Http.httpError(resp)
             val obj = AppJson.parseToJsonElement(resp.body!!.string())
             val arr = (obj as? JsonObject)?.get("data") as? JsonArray ?: (obj as? JsonObject)?.get("models") as? JsonArray ?: (obj as? JsonArray) ?: JsonArray(emptyList())
             arr.mapNotNull { el ->
@@ -142,7 +142,7 @@ class OpenAiCompatClient(private val p: ProviderConfig) : LlmClient {
         val request = Request.Builder().url("$base/embeddings").auth()
             .post(AppJson.encodeToString(JsonObject.serializer(), body).toRequestBody("application/json".toMediaType())).build()
         return Http.execute(request) { resp ->
-            if (!resp.isSuccessful) throw LlmException(Http.errorText(resp))
+            if (!resp.isSuccessful) throw Http.httpError(resp)
             val data = AppJson.parseToJsonElement(resp.body!!.string()).jsonObject["data"]?.jsonArray ?: throw LlmException("No embeddings in response")
             data.sortedBy { it.jsonObject["index"]?.jsonPrimitive?.intOrNull ?: 0 }.map { el ->
                 val arr = el.jsonObject["embedding"]!!.jsonArray

@@ -52,7 +52,15 @@ data class Settings(
     val autostartOpened: Boolean = false,    // v1.2 hotfix: autostart page was opened; becomes autostartDone on the next resume
     val crashSeenAt: Long = 0,               // v1.2 hotfix: newest crash log the user already saw
     val alwaysRunProjects: Set<String> = emptySet(),
-    val autoApproveReadOnly: Boolean = false, // v1.2 hotfix: commands that only read (checked locally) run without asking // v1.2 hotfix: projects whose commands run without asking ("always for this project")
+    val autoApproveReadOnly: Boolean = false,
+    // v1.2 part 5-6
+    val netConnectTimeout: Int = 20,          // seconds
+    val netReadTimeout: Int = 120,            // seconds (streaming responses)
+    val fallbackProvider: String = "",        // used for the rest of a run when the chat's provider is out of credit
+    val fallbackModel: String = "",
+    val lowBalanceUsd: Float = 1f,
+    val fimAutocomplete: Boolean = true,      // real FIM endpoints (DeepSeek, Codestral) for editor autocomplete
+    val editorWrap: Boolean = false, // v1.2 hotfix: commands that only read (checked locally) run without asking // v1.2 hotfix: projects whose commands run without asking ("always for this project")
 )
 
 /** Plain (non-secret) settings. */
@@ -98,6 +106,13 @@ class SettingsStore(context: Context) {
         crashSeenAt = prefs.getLong("crashSeenAt", 0L),
         autoApproveReadOnly = prefs.getBoolean("autoApproveReadOnly", false),
         alwaysRunProjects = prefs.getStringSet("alwaysRunProjects", emptySet())?.toSet() ?: emptySet(),
+        netConnectTimeout = prefs.getInt("netConnectTimeout", 20),
+        netReadTimeout = prefs.getInt("netReadTimeout", 120),
+        fallbackProvider = prefs.getString("fallbackProvider", "")!!,
+        fallbackModel = prefs.getString("fallbackModel", "")!!,
+        lowBalanceUsd = prefs.getFloat("lowBalanceUsd", 1f),
+        fimAutocomplete = prefs.getBoolean("fimAutocomplete", true),
+        editorWrap = prefs.getBoolean("editorWrap", false),
     )
 
     fun update(f: (Settings) -> Settings) {
@@ -138,9 +153,27 @@ class SettingsStore(context: Context) {
             .putStringSet("alwaysRunProjects", n.alwaysRunProjects)
             .putBoolean("autoApproveReadOnly", n.autoApproveReadOnly)
             .putBoolean("maxSteps_v12", true)
+            .putInt("netConnectTimeout", n.netConnectTimeout)
+            .putInt("netReadTimeout", n.netReadTimeout)
+            .putString("fallbackProvider", n.fallbackProvider)
+            .putString("fallbackModel", n.fallbackModel)
+            .putFloat("lowBalanceUsd", n.lowBalanceUsd)
+            .putBoolean("fimAutocomplete", n.fimAutocomplete)
+            .putBoolean("editorWrap", n.editorWrap)
             .apply()
         _state.value = n
     }
+
+    /** v1.2: per-provider usage → (inputTokens, outputTokens, costMicros). */
+    fun addUsage(providerId: String, input: Long, output: Long, costMicros: Long) {
+        val k = "usage_" + providerId
+        val cur = prefs.getString(k, "0,0,0")!!.split(',').map { it.toLongOrNull() ?: 0 }
+        prefs.edit().putString(k, "${cur[0] + input},${cur[1] + output},${cur[2] + costMicros}").apply()
+        usageTick.value = usageTick.value + 1
+    }
+    fun usage(providerId: String): Triple<Long, Long, Long> = prefs.getString("usage_" + providerId, "0,0,0")!!.split(',').map { it.toLongOrNull() ?: 0 }.let { Triple(it[0], it[1], it[2]) }
+    fun resetUsage() { prefs.edit().apply { prefs.all.keys.filter { it.startsWith("usage_") }.forEach { remove(it) } }.apply(); usageTick.value = usageTick.value + 1 }
+    val usageTick = MutableStateFlow(0)
 
     var notifAsked: Boolean
         get() = prefs.getBoolean("notifAsked", false)

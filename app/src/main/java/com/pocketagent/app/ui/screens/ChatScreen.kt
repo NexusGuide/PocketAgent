@@ -221,7 +221,8 @@ fun ChatScreen(nav: NavController, chatId: Long) {
                                     LiveRun(liveNow, agentStatus, if (liveNow) streamText else null, if (liveNow) liveCmds[chatId] else null,
                                         if (last) waitMap[chatId]?.first ?: 0L else 0L, if (liveNow) waitMap[chatId]?.second else null), s.stepDetails,
                                     onContinue = if (last && StepLimit.canContinue(seg.msgs, isRunning)) ({ app.agent.continueRun(chatId) }) else null,
-                                    answer = { m -> msgRow(m) })
+                                    answer = { m -> msgRow(m) },
+                                    onRetry = if (last && !isRunning) ({ app.agent.continueRun(chatId) }) else null)
                                 if (liveNow && subs.isNotEmpty()) SubagentsCard(subs)
                             }
                         }
@@ -350,6 +351,8 @@ private fun statusLabel(s: String?): String = when (s) {
     "awaiting_approval" -> stringResource(R.string.status_awaiting)
     "awaiting_connection" -> stringResource(R.string.status_awaiting_connection)
     "compacting" -> stringResource(R.string.status_compacting)
+    "waiting_network" -> stringResource(R.string.status_waiting_network)
+    "retrying" -> stringResource(R.string.status_retrying)
     "context" -> stringResource(R.string.status_context)
     "checkpoint" -> stringResource(R.string.status_checkpoint)
     "subagents" -> stringResource(R.string.status_subagents)

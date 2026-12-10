@@ -11,19 +11,11 @@ class HotfixTest {
 
     @Test fun backgroundTipHidesWhenGrantedOrDismissed() {
         // Xiaomi: battery exemption is readable, autostart is not
-        assertTrue(BgTip.shouldShow(dismissed = false, batteryOk = false, needsAutostart = true, autostartDone = false))
-        assertEquals(BgTip.Action.BATTERY, BgTip.next(false, true, false))
-        assertEquals(BgTip.Action.AUTOSTART, BgTip.next(true, true, false))
-        assertTrue(BgTip.shouldShow(false, true, true, false))
-        // back from the autostart page → done → hidden
-        val done = BgTip.autostartDoneAfterResume(openedAutostartPage = true, autostartDone = false)
-        assertTrue(done)
-        assertFalse(BgTip.shouldShow(false, true, true, done))
-        assertFalse(BgTip.autostartDoneAfterResume(false, false))
-        // other phones: only the battery exemption matters
-        assertFalse(BgTip.shouldShow(false, true, needsAutostart = false, autostartDone = false))
-        // × hides it for good
-        assertFalse(BgTip.shouldShow(true, false, true, false))
+        // v1.2: only the battery exemption keeps the card; MIUI autostart is never nagged about
+        assertTrue(BgTip.shouldShow(dismissed = false, batteryOk = false))
+        assertFalse(BgTip.shouldShow(dismissed = false, batteryOk = true))
+        assertFalse(BgTip.shouldShow(dismissed = true, batteryOk = false))
+        assertTrue(BgTip.showAutostartLink(true)); assertFalse(BgTip.showAutostartLink(false))
     }
 
     @Test fun commandExplainerInPlainPersian() {

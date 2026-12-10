@@ -587,7 +587,7 @@
     <string name="approve_always">Always for this project</string>
     <string name="approve_show_cmd">Show command</string>
     <string name="approve_hide_cmd">Hide command</string>
-    <string name="confirm_run_command">Run a command</string>
+    <string name="confirm_run_command">Run command?</string>
     <string name="confirm_run_diagnostics">Check for errors</string>
     <string name="confirm_install_package">Install packages</string>
     <string name="confirm_git_push">Push to GitHub</string>
@@ -607,4 +607,24 @@
     <string name="risk_network">Internet</string>
     <string name="risk_deletes">Deletes</string>
     <string name="approve_steps">This will:</string>
+    <string name="status_waiting_network">Waiting for connection…</string>
+    <string name="status_retrying">Connection dropped — retrying…</string>
+    <string name="net_failed_title">Connection lost</string>
+    <string name="net_failed_body">I kept trying for a few minutes but couldn\'t reach the server. Tap retry and I\'ll continue from the same step.</string>
+    <string name="net_retry">Retry</string>
+    <string name="net_details">Details</string>
+    <string name="settings_network">Network</string>
+    <string name="settings_connect_timeout">Connect timeout (seconds)</string>
+    <string name="settings_read_timeout">Read timeout (seconds)</string>
+    <string name="settings_network_hint">On a flaky connection or VPN the agent doesn\'t fail: it waits for the network and continues by itself.</string>
+    <string name="none">None</string>
+    <string name="fallback_model">Fallback model</string>
+    <string name="fallback_model_desc">When the main model runs out of credit or quota, the agent continues with this one.</string>
+    <string name="fim_autocomplete">Fast autocomplete (FIM)</string>
+    <string name="fim_autocomplete_desc">Uses the dedicated fill-in-the-middle endpoint of DeepSeek and Codestral: faster and cheaper.</string>
+    <string name="bg_tip_autostart_link">Xiaomi Autostart settings</string>
+    <string name="risk_pushes">Pushes to GitHub</string>
+    <string name="approve_show_all">Show all %1$d lines</string>
+    <string name="approve_cancel">Cancel</string>
+    <string name="approve_always_chat">Always in this chat</string>
 </resources>
