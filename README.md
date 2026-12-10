@@ -1,11 +1,11 @@
-# Pocket Agent (پاکت ایجنت) — v1.1
+# Pocket Agent (پاکت ایجنت) — v1.2
 
 An AI coding agent and editor for Android, modelled on Cursor. It runs on the phone, and the user brings their own API keys.
 
-- Package: `com.pocketagent.app` · versionName `1.1` · versionCode `3` (installs over v0.1/v1.0, same signing key)
+- Package: `com.pocketagent.app` · versionName `1.2` · versionCode `4` (installs over v0.1–v1.1, same signing key)
 - minSdk 26 · targetSdk/compileSdk 34 · Kotlin 1.9.24 · Jetpack Compose (BOM 2024.06.00) · Material 3
 - UI: Persian (default resources, full RTL) and English (`values-en`). Language follows the system by default; onboarding and Settings → Language offer a choice. All strings come from `tools/gen_strings.py`.
-- Signed APK: `dist/PocketAgent-v1.1.apk` (≈13.0 MB; v1.0 kept as `dist/PocketAgent-v1.0.apk`)
+- Signed APK: `dist/PocketAgent-v1.2.apk` (≈15.2 MB; earlier versions kept in `dist/`). What's new: see `CHANGELOG.md`.
 
 ## New in v1.1
 
