@@ -9,6 +9,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.res.painterResource
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -18,6 +21,7 @@ import androidx.navigation.NavController
 import com.pocketagent.app.PocketAgentApp
 import com.pocketagent.app.R
 import com.pocketagent.app.git.GhRepo
+import com.pocketagent.app.git.GitHubAccount
 import com.pocketagent.app.git.GitHubApi
 import com.pocketagent.app.git.GitService
 import com.pocketagent.app.ui.Routes
@@ -32,7 +36,12 @@ fun GitHubScreen(nav: NavController) {
     val app = PocketAgentApp.instance
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val token by app.secure.githubToken.collectAsStateWithLifecycle()
+    val accounts by app.secure.githubAccounts.collectAsStateWithLifecycle()
+    val defaultLogin by app.secure.githubDefault.collectAsStateWithLifecycle()
+    var browseLogin by remember { mutableStateOf<String?>(null) }
+    val browse = accounts.firstOrNull { it.login == browseLogin } ?: app.secure.defaultAccount()
+    val token = browse?.token
+    var adding by remember { mutableStateOf(false) }
     var tokenInput by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -41,13 +50,26 @@ fun GitHubScreen(nav: NavController) {
     var cloneRepo by remember { mutableStateOf<GhRepo?>(null) }
     var cloneUrlDialog by remember { mutableStateOf(false) }
     var progress by remember { mutableStateOf<String?>(null) }
+    var removing by remember { mutableStateOf<GitHubAccount?>(null) }
 
     fun loadRepos() = scope.launch {
-        busy = true; error = null
-        try { repos = GitHubApi(token!!).repos() } catch (e: Exception) { error = e.message }
+        val t = token ?: return@launch
+        busy = true; error = null; repos = null
+        try { repos = GitHubApi(t).repos() } catch (e: Exception) { error = e.message }
         busy = false
     }
-    LaunchedEffect(token) { if (token != null && repos == null) loadRepos() }
+    LaunchedEffect(browse?.login) { if (browse != null) loadRepos() else repos = null }
+
+    /** Tests a token with /user and stores it as an account (the first one becomes the default). */
+    fun addAccount(t: String, via: String) = scope.launch {
+        busy = true; error = null
+        try {
+            val u = GitHubApi(t.trim()).userInfo()
+            app.secure.upsertGithubAccount(GitHubAccount(u.login, t.trim(), u.id, u.name, u.email, via, System.currentTimeMillis()))
+            tokenInput = ""; adding = false; browseLogin = u.login
+        } catch (e: Exception) { error = com.pocketagent.app.agent.SecretRedactor.redact(e.message ?: e.javaClass.simpleName, listOf(t)) }
+        busy = false
+    }
 
     fun doClone(url: String, projectName: String) = scope.launch {
         val dir = app.projects.dir(projectName)
@@ -55,6 +77,10 @@ fun GitHubScreen(nav: NavController) {
         progress = context.getString(R.string.cloning)
         try {
             GitService.clone(url, dir, token) { p -> progress = p }
+            browse?.let { a ->
+                app.agent.setProjectGithubAccount(projectName, a.login)
+                runCatching { a.identity().let { (n, e) -> GitService.setRepoIdentity(dir, n, e) } }
+            }
             app.projects.refresh()
             progress = null
             nav.navigate(Routes.project(projectName)) { popUpTo("home") }
@@ -69,37 +95,48 @@ fun GitHubScreen(nav: NavController) {
             actions = { TextButton(onClick = { cloneUrlDialog = true }) { Text(stringResource(R.string.clone_url)) } })
     }) { pad ->
         LazyColumn(Modifier.padding(pad).fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (token == null) {
+            if (accounts.isNotEmpty()) item {
+                GlassGroup(title = stringResource(R.string.gh_accounts)) {
+                    accounts.forEachIndexed { i, a ->
+                        if (i > 0) GroupDivider()
+                        val isDefault = a.login.equals(defaultLogin, true)
+                        var menu by remember { mutableStateOf(false) }
+                        SettingRow("@" + a.login, listOfNotNull(a.name, stringResource(if (a.via == "device") R.string.gh_via_device else R.string.gh_via_token),
+                            if (isDefault) stringResource(R.string.gh_default) else null).joinToString(" · "),
+                            painter = painterResource(R.drawable.ic_brand_github), brand = true, onClick = { browseLogin = a.login },
+                            trailing = {
+                                Box {
+                                    if (a.login == browse?.login) Icon(painterResource(R.drawable.ic_line_check), null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+                                    IconButton(onClick = { menu = true }, modifier = Modifier.size(32.dp)) { Icon(Icons.Default.MoreVert, null, Modifier.size(18.dp)) }
+                                    DropdownMenu(menu, { menu = false }) {
+                                        if (!isDefault) DropdownMenuItem(text = { Text(stringResource(R.string.gh_make_default)) }, onClick = { menu = false; app.secure.setDefaultGithub(a.login) })
+                                        DropdownMenuItem(text = { Text(stringResource(R.string.gh_remove_account), color = MaterialTheme.colorScheme.error) }, onClick = { menu = false; removing = a })
+                                    }
+                                }
+                            })
+                    }
+                    GroupDivider()
+                    SettingRow(stringResource(R.string.gh_add_account), painter = painterResource(R.drawable.ic_line_plus), onClick = { adding = !adding })
+                }
+            }
+            if (accounts.isEmpty() || adding) {
                 item {
-                    Card { Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    GlassCard(Modifier.fillMaxWidth()) { Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(stringResource(R.string.github_signin_title), style = MaterialTheme.typography.titleMedium)
-                        Text(stringResource(R.string.github_signin_steps))
-                        OutlinedButton(onClick = { openUrl(context, GITHUB_TOKEN_URL) }) { Text(stringResource(R.string.create_token)) }
+                        DeviceFlowPanel(enabled = !busy) { t -> addAccount(t, "device") }
+                        Text(stringResource(R.string.connect_or_token), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.outline)
+                        Text(stringResource(R.string.github_signin_steps), style = MaterialTheme.typography.bodySmall)
+                        PillButton(stringResource(R.string.create_token), { openUrl(context, GITHUB_TOKEN_URL) }, small = true)
                         Ltr {
                             OutlinedTextField(tokenInput, { tokenInput = it }, label = { Text("Personal Access Token") }, singleLine = true,
                                 visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
                         }
-                        Button(enabled = tokenInput.isNotBlank() && !busy, onClick = {
-                            scope.launch {
-                                busy = true; error = null
-                                try {
-                                    val (login, _) = GitHubApi(tokenInput.trim()).user()
-                                    app.secure.githubLogin = login
-                                    app.secure.setGithubToken(tokenInput.trim())
-                                    tokenInput = ""
-                                } catch (e: Exception) { error = e.message }
-                                busy = false
-                            }
-                        }) { Text(stringResource(R.string.sign_in)) }
+                        PillButton(stringResource(R.string.sign_in), { addAccount(tokenInput, "token") }, style = PillStyle.PRIMARY, enabled = tokenInput.isNotBlank() && !busy)
                     } }
                 }
-            } else {
-                item {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(stringResource(R.string.signed_in_as, app.secure.githubLogin ?: "?"), modifier = Modifier.weight(1f))
-                        TextButton(onClick = { app.secure.setGithubToken(null); app.secure.githubLogin = null; repos = null }) { Text(stringResource(R.string.sign_out)) }
-                    }
-                }
+            }
+            if (browse != null) {
+                item { SectionLabel(stringResource(R.string.gh_repos_of, browse.login)) }
                 item {
                     OutlinedTextField(filter, { filter = it }, label = { Text(stringResource(R.string.search_repos)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 }
@@ -122,6 +159,12 @@ fun GitHubScreen(nav: NavController) {
         }
     }
 
+    removing?.let { a ->
+        ConfirmDialog(stringResource(R.string.gh_remove_account), stringResource(R.string.gh_remove_account_msg, a.login), stringResource(R.string.remove), onConfirm = {
+            removing = null
+            scope.launch { app.db.chatDao().clearGithubAccount(a.login); app.secure.removeGithubAccount(a.login); if (browseLogin == a.login) browseLogin = null }
+        }, onDismiss = { removing = null })
+    }
     cloneRepo?.let { r ->
         TextInputDialog(stringResource(R.string.clone) + " " + r.fullName, stringResource(R.string.project_name), r.name, stringResource(R.string.clone),
             onConfirm = { n -> cloneRepo = null; doClone(r.cloneUrl, n) }, onDismiss = { cloneRepo = null })

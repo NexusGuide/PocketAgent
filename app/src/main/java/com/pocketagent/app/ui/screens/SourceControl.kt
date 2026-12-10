@@ -46,8 +46,12 @@ fun SourceControlTab(nav: NavController, project: String) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val dir = remember(project) { app.projects.dir(project) }
-    val token by app.secure.githubToken.collectAsStateWithLifecycle()
-    val settings by app.settings.state.collectAsStateWithLifecycle()
+    val accounts by app.secure.githubAccounts.collectAsStateWithLifecycle()
+    val defaultLogin by app.secure.githubDefault.collectAsStateWithLifecycle()
+    val projSettings by remember(project) { app.db.chatDao().projectSettingsFlow(project) }.collectAsStateWithLifecycle(null)
+    val account = GitHubAccounts.resolve(accounts, defaultLogin, projSettings?.githubAccount)
+    val token = account?.token
+    var accountMenu by remember { mutableStateOf(false) }
     var isRepo by remember { mutableStateOf(GitService.isRepo(dir)) }
     var files by remember { mutableStateOf<List<ChangedFile>>(emptyList()) }
     var branches by remember { mutableStateOf<GitService.Branches?>(null) }
@@ -116,6 +120,24 @@ fun SourceControlTab(nav: NavController, project: String) {
             TextButton(enabled = !busy && origin != null, onClick = { confirmPush = true }) { Text(stringResource(R.string.push)) }
         }
         origin?.let { Ltr { Text(it, fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.onSurfaceVariant) } }
+        // per-project GitHub account (clone/push/pull/API)
+        Box {
+            SettingRow(stringResource(R.string.gh_project_account),
+                value = when {
+                    accounts.isEmpty() -> stringResource(R.string.gh_not_connected)
+                    projSettings?.githubAccount == null || accounts.none { it.login.equals(projSettings?.githubAccount, true) } -> stringResource(R.string.gh_use_default, "@" + (account?.login ?: "?"))
+                    else -> "@" + account!!.login
+                },
+                painter = androidx.compose.ui.res.painterResource(R.drawable.ic_brand_github), brand = true,
+                onClick = { if (accounts.isEmpty()) nav.navigate("github") else accountMenu = true })
+            DropdownMenu(accountMenu, { accountMenu = false }) {
+                DropdownMenuItem(text = { Text(stringResource(R.string.gh_use_default, "@" + (app.secure.defaultAccount()?.login ?: "?"))) }, onClick = {
+                    accountMenu = false; scope.launch { app.agent.setProjectGithubAccount(project, null) } })
+                accounts.forEach { a -> DropdownMenuItem(text = { Text((if (a.login.equals(projSettings?.githubAccount, true)) "✓ " else "   ") + "@" + a.login) }, onClick = {
+                    accountMenu = false; scope.launch { app.agent.setProjectGithubAccount(project, a.login) } }) }
+                DropdownMenuItem(text = { Text("+ " + stringResource(R.string.gh_add_account)) }, onClick = { accountMenu = false; nav.navigate("github") })
+            }
+        }
 
         // commit box
         OutlinedTextField(msg, { msg = it }, label = { Text(stringResource(R.string.commit_message)) }, modifier = Modifier.fillMaxWidth(), minLines = 2,
@@ -139,7 +161,8 @@ fun SourceControlTab(nav: NavController, project: String) {
             Button(enabled = msg.isNotBlank() && !busy && files.isNotEmpty(), onClick = {
                 run {
                     if (staged.isEmpty()) GitService.stageAll(dir)
-                    GitService.commit(dir, msg, settings.gitAuthorName.ifBlank { app.secure.githubLogin ?: "" }, settings.gitAuthorEmail, addAll = false).also { msg = "" }
+                    val (n, e) = app.agent.authorFor(project)
+                    GitService.commit(dir, msg, n, e, addAll = false).also { msg = "" }
                 }
             }) { Text(stringResource(if (staged.isEmpty()) R.string.commit_all else R.string.commit_staged)) }
             OutlinedButton(enabled = !busy && unstaged.isNotEmpty(), onClick = { run { GitService.stageAll(dir); null } }) { Text(stringResource(R.string.stage_all)) }
@@ -202,7 +225,7 @@ fun SourceControlTab(nav: NavController, project: String) {
     if (prDialog && gh != null) {
         val head = branches?.current ?: "main"
         PrDialog(gh, token!!, head, onSubmit = { title, body, base ->
-            run { GitService.push(dir, token, head) + "\n" + GitHubApi(token!!).createPr(gh.first, gh.second, title, body, head, base) }
+            run { GitService.push(dir, token, head) + "\n" + GitHubApi(token).createPr(gh.first, gh.second, title, body, head, base) }
         }) { prDialog = false }
     }
     openIssue?.let { iss ->

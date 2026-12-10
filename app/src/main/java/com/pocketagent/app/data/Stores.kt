@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.SharedPreferences
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
+import com.pocketagent.app.git.GitHubAccount
+import com.pocketagent.app.git.GitHubAccounts
 import com.pocketagent.app.llm.ProviderConfig
 import com.pocketagent.app.mcp.McpServerConfig
 import kotlinx.serialization.builtins.MapSerializer
@@ -135,9 +137,6 @@ class SecureStore(context: Context) {
     private val _providers = MutableStateFlow(readProviders())
     val providers: StateFlow<List<ProviderConfig>> = _providers.asStateFlow()
 
-    private val _githubToken = MutableStateFlow(prefs.getString("github_token", null))
-    val githubToken: StateFlow<String?> = _githubToken.asStateFlow()
-
     private fun readProviders(): List<ProviderConfig> = try {
         prefs.getString("providers", null)?.let { AppJson.decodeFromString(listSer, it) } ?: emptyList()
     } catch (e: Exception) { emptyList() }
@@ -158,14 +157,48 @@ class SecureStore(context: Context) {
         _providers.value = list
     }
 
-    fun setGithubToken(token: String?) {
-        prefs.edit().apply { if (token.isNullOrBlank()) remove("github_token") else putString("github_token", token.trim()) }.apply()
-        _githubToken.value = token?.trim()?.ifBlank { null }
+    // ---- GitHub accounts (v1.2: several at once; one default; projects may pick their own)
+    private val accSer = ListSerializer(GitHubAccount.serializer())
+    private val _ghAccounts = MutableStateFlow(readAccounts())
+    val githubAccounts: StateFlow<List<GitHubAccount>> = _ghAccounts.asStateFlow()
+    private val _ghDefault = MutableStateFlow(prefs.getString("github_default", null) ?: _ghAccounts.value.firstOrNull()?.login)
+    val githubDefault: StateFlow<String?> = _ghDefault.asStateFlow()
+    private val _githubToken = MutableStateFlow(defaultAccount()?.token)
+    /** Token of the default account (null when GitHub is not connected). */
+    val githubToken: StateFlow<String?> = _githubToken.asStateFlow()
+
+    private fun readAccounts(): List<GitHubAccount> {
+        prefs.getString("github_accounts", null)?.let { j -> return runCatching { AppJson.decodeFromString(accSer, j) }.getOrDefault(emptyList()) }
+        // v1.1 → v1.2: one token + login become the first account
+        val legacy = prefs.getString("github_token", null)?.trim()?.ifBlank { null } ?: return emptyList()
+        val acc = GitHubAccount(login = prefs.getString("github_login", null) ?: "github", token = legacy, addedAt = System.currentTimeMillis())
+        prefs.edit().putString("github_accounts", AppJson.encodeToString(accSer, listOf(acc))).putString("github_default", acc.login)
+            .remove("github_token").remove("github_login").apply()
+        return listOf(acc)
     }
 
-    var githubLogin: String?
-        get() = prefs.getString("github_login", null)
-        set(v) { prefs.edit().putString("github_login", v).apply() }
+    private fun persistAccounts(list: List<GitHubAccount>, def: String?) {
+        prefs.edit().putString("github_accounts", AppJson.encodeToString(accSer, list)).apply { if (def == null) remove("github_default") else putString("github_default", def) }.apply()
+        _ghAccounts.value = list; _ghDefault.value = def; _githubToken.value = defaultAccount()?.token
+    }
+
+    fun defaultAccount(): GitHubAccount? = GitHubAccounts.resolve(_ghAccounts.value, _ghDefault.value, null)
+    fun githubAccount(login: String?): GitHubAccount? = _ghAccounts.value.firstOrNull { login != null && it.login.equals(login, true) }
+    @Synchronized fun upsertGithubAccount(a: GitHubAccount, makeDefault: Boolean = false) =
+        GitHubAccounts.upsert(_ghAccounts.value, _ghDefault.value, a, makeDefault).let { (l, d) -> persistAccounts(l, d) }
+    @Synchronized fun removeGithubAccount(login: String) = GitHubAccounts.remove(_ghAccounts.value, _ghDefault.value, login).let { (l, d) -> persistAccounts(l, d) }
+    @Synchronized fun setDefaultGithub(login: String) { if (githubAccount(login) != null) persistAccounts(_ghAccounts.value, githubAccount(login)!!.login) }
+
+    /** Login of the default account (kept for v1.1 callers). */
+    val githubLogin: String? get() = defaultAccount()?.login
+
+    /** Every saved secret value (provider keys, GitHub tokens, named secrets, MCP auth) — used to redact them from chat and model context. */
+    fun allSecretValues(): List<String> = buildList {
+        _providers.value.forEach { add(it.apiKey) }
+        _ghAccounts.value.forEach { add(it.token) }
+        addAll(_secrets.value.values)
+        _mcp.value.forEach { add(it.authValue.removePrefix("Bearer ").trim()) }
+    }.filter { it.isNotBlank() }
 
     // ---- named secrets for http_request ({{secret:NAME}})
     private val mapSer = MapSerializer(String.serializer(), String.serializer())

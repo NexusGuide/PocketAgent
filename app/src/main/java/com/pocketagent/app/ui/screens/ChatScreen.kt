@@ -319,6 +319,7 @@ private fun SubagentsCard(subs: List<com.pocketagent.app.agent.SubProgress>) {
 private fun statusLabel(s: String?): String = when (s) {
     null, "thinking" -> stringResource(R.string.status_thinking)
     "awaiting_approval" -> stringResource(R.string.status_awaiting)
+    "awaiting_connection" -> stringResource(R.string.status_awaiting_connection)
     "compacting" -> stringResource(R.string.status_compacting)
     "context" -> stringResource(R.string.status_context)
     "checkpoint" -> stringResource(R.string.status_checkpoint)
@@ -392,7 +393,8 @@ private fun MessageItem(m: MessageEntity, chatRunning: Boolean, onApply: ((Strin
             }
         }
         "tool" -> {
-            if (m.changeJson != null) {
+            if (m.toolName == "request_connection") ConnectionCard(m)
+            else if (m.changeJson != null) {
                 val change = remember(m.changeJson) { runCatching { AppJson.decodeFromString(FileChange.serializer(), m.changeJson) }.getOrNull() }
                 if (change != null) Column {
                     if (m.toolName?.startsWith("🤖") == true) Text("🤖 " + stringResource(R.string.subagent_change), fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)

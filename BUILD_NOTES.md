@@ -114,3 +114,12 @@ java -jar $BT/lib/apksigner.jar verify --verbose --print-certs dist/PocketAgent-
 - Sandbox toolchain was rebuilt from scratch for this part (no /workspace/tools): Temurin 17 aarch64, cmdline-tools + platform 34 + build-tools 34.0.0,
   arm64 aapt2 override, local proxy forwarder; the TLS-intercepting gateway CA had to be imported into the JDK `cacerts` for Gradle downloads.
   Local builds were signed with a throwaway key (not the release key).
+
+## 13. v1.2 part 2 notes (connections & GitHub)
+- Room schema v4 (`app/schemas/.../4.json`): new table `project_settings(projectName PK, githubAccount)`; `AppDatabase.MIGRATION_3_4`
+  (SQL in `MIGRATION_3_4_SQL`), checked by `MigrationTest` (3→4 and the 2→4 chain).
+- GitHub accounts live in `SecureStore` (`github_accounts` JSON list + `github_default`), encrypted; a v1.1 single token is migrated to
+  the first account on first start. `SecureStore.githubToken` still emits the default account's token.
+- OAuth Device Flow (`git/DeviceFlow.kt`) uses the public OAuth App client id `Ov23liwiKbY2JcHHYg9d` (no client secret), scope
+  `repo read:user user:email workflow`. Unit-tested with MockWebServer and a fake clock (no real waiting).
+- No new dependencies.

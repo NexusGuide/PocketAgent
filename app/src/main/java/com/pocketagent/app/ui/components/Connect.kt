@@ -1,0 +1,235 @@
+package com.pocketagent.app.ui.components
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.widget.Toast
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.pocketagent.app.PocketAgentApp
+import com.pocketagent.app.R
+import com.pocketagent.app.agent.ConnectionKind
+import com.pocketagent.app.agent.ConnectionRequest
+import com.pocketagent.app.data.MessageEntity
+import com.pocketagent.app.git.DeviceFlow
+import com.pocketagent.app.ui.screens.brandIcon
+import kotlinx.coroutines.launch
+
+/** Icon for a connection kind. */
+fun connectionIcon(kind: ConnectionKind): Int = when (kind) {
+    ConnectionKind.GITHUB -> R.drawable.ic_brand_github
+    ConnectionKind.MCP -> R.drawable.ic_line_plug
+    ConnectionKind.SECRET -> R.drawable.ic_line_key
+    else -> brandIcon(kind.provider) ?: R.drawable.ic_line_key
+}
+
+/** In-chat card for a `request_connection` tool call: a small button that opens the secure sheet, then a ticked "Saved" state. */
+@Composable
+fun ConnectionCard(m: MessageEntity) {
+    val req = remember(m.toolArgs) { ConnectionRequest.parse(m.toolArgs).first } ?: return
+    var sheet by remember { mutableStateOf(false) }
+    val cs = MaterialTheme.colorScheme
+    val title = if (req.kind == ConnectionKind.SECRET) stringResource(R.string.connect_secret_title, req.name ?: "")
+        else stringResource(R.string.connect_title, if (req.kind == ConnectionKind.MCP) "MCP · ${req.name}" else req.kind.label)
+    GlassCard(Modifier.fillMaxWidth(), radius = 16.dp) {
+        Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconTile(painter = painterResource(connectionIcon(req.kind)), size = 28.dp, brand = req.kind.provider != null || req.kind == ConnectionKind.GITHUB)
+                Spacer(Modifier.width(10.dp))
+                Text(title, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                when (m.changeStatus) {
+                    "saved" -> Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(painterResource(R.drawable.ic_line_check), null, tint = cs.primary, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(stringResource(R.string.connect_saved), color = cs.primary, style = MaterialTheme.typography.labelMedium)
+                    }
+                    "cancelled" -> Text(stringResource(R.string.connect_cancelled), color = cs.outline, style = MaterialTheme.typography.labelMedium)
+                    else -> {}
+                }
+            }
+            req.reason?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant) }
+            when (m.changeStatus) {
+                "pending" -> Row(verticalAlignment = Alignment.CenterVertically) {
+                    PillButton(stringResource(R.string.connect_save_btn), { sheet = true }, style = PillStyle.PRIMARY, small = true)
+                    Spacer(Modifier.width(6.dp))
+                    PillButton(stringResource(R.string.cancel), { PocketAgentApp.instance.agent.cancelConnection(m.id) }, style = PillStyle.GHOST, small = true)
+                }
+                "saved" -> Text(m.content.removePrefix("✓ ").substringBefore(" Continue the task."), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                else -> {}
+            }
+        }
+    }
+    if (sheet) ConnectSheet(m.id, req) { sheet = false }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ConnectSheet(messageId: Long, req: ConnectionRequest, onDone: () -> Unit) {
+    val app = PocketAgentApp.instance
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val accounts by app.secure.githubAccounts.collectAsStateWithLifecycle()
+    var value by remember { mutableStateOf("") }
+    var visible by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    fun submit(secret: String, via: String) = scope.launch {
+        busy = true; error = null
+        val r = app.agent.submitConnection(messageId, secret, via)
+        busy = false
+        if (r.ok) { value = ""; onDone() } else error = r.text
+    }
+
+    ModalBottomSheet(onDismissRequest = { if (!busy) onDone() }) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconTile(painter = painterResource(connectionIcon(req.kind)), size = 34.dp, brand = req.kind.provider != null || req.kind == ConnectionKind.GITHUB)
+                Spacer(Modifier.width(10.dp))
+                Text(if (req.kind == ConnectionKind.SECRET) stringResource(R.string.connect_secret_title, req.name ?: "") else stringResource(R.string.connect_title, req.kind.label),
+                    style = MaterialTheme.typography.titleMedium)
+            }
+            req.reason?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
+            Row(verticalAlignment = Alignment.Top) {
+                Icon(painterResource(R.drawable.ic_line_lock), null, Modifier.size(14.dp).padding(top = 2.dp), tint = MaterialTheme.colorScheme.outline)
+                Spacer(Modifier.width(6.dp))
+                Text(stringResource(R.string.connect_secure_note), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            if (req.kind == ConnectionKind.GITHUB) {
+                if (accounts.isNotEmpty()) FlowRowCompat {
+                    accounts.forEach { a ->
+                        PillButton(stringResource(R.string.connect_use_account, a.login), {
+                            scope.launch {
+                                busy = true
+                                val r = app.agent.useGithubAccountFor(messageId, a.login)
+                                busy = false
+                                if (r.ok) onDone() else error = r.text
+                            }
+                        }, small = true, enabled = !busy)
+                    }
+                }
+                DeviceFlowPanel(enabled = !busy) { token -> submit(token, "device") }
+                Text(stringResource(R.string.connect_or_token), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.outline)
+            } else req.kind.provider?.keyUrl?.takeIf { it.isNotBlank() }?.let { url ->
+                TextButton(onClick = { openUrl(context, url) }, contentPadding = PaddingValues(0.dp)) { Text(stringResource(R.string.get_api_key)) }
+            }
+            if (req.kind == ConnectionKind.GITHUB) TextButton(onClick = { openUrl(context, com.pocketagent.app.ui.screens.GITHUB_TOKEN_URL) }, contentPadding = PaddingValues(0.dp)) {
+                Text(stringResource(R.string.create_token))
+            }
+            Ltr {
+                OutlinedTextField(value, { value = it; error = null }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+                    label = { Text(if (req.kind == ConnectionKind.SECRET) stringResource(R.string.connect_value) else stringResource(R.string.connect_paste_key)) },
+                    visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrect = false, imeAction = ImeAction.Done),
+                    trailingIcon = { TextButton(onClick = { visible = !visible }) { Text(stringResource(if (visible) R.string.connect_hide else R.string.connect_show), fontSize = 12.sp) } })
+            }
+            error?.let { Text(stringResource(R.string.connect_failed, it), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+            if (busy) Row(verticalAlignment = Alignment.CenterVertically) {
+                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp); Spacer(Modifier.width(8.dp))
+                Text(stringResource(R.string.connect_testing), style = MaterialTheme.typography.bodySmall)
+            }
+            Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
+                PillButton(stringResource(R.string.cancel), { onDone() }, style = PillStyle.GHOST, enabled = !busy)
+                Spacer(Modifier.width(8.dp))
+                PillButton(stringResource(R.string.save), { submit(value, "token") }, style = PillStyle.PRIMARY, enabled = !busy && value.isNotBlank())
+            }
+        }
+    }
+}
+
+/** Simple wrapping row (FlowRow is still experimental in this Compose version). */
+@Composable
+fun FlowRowCompat(content: @Composable () -> Unit) {
+    androidx.compose.ui.layout.Layout(content) { measurables, constraints ->
+        val gap = 6.dp.roundToPx()
+        val ps = measurables.map { it.measure(constraints.copy(minWidth = 0, minHeight = 0)) }
+        var x = 0; var y = 0; var rowH = 0
+        val pos = ps.map { p ->
+            if (x > 0 && x + p.width > constraints.maxWidth) { x = 0; y += rowH + gap; rowH = 0 }
+            val r = x to y; x += p.width + gap; rowH = maxOf(rowH, p.height); r
+        }
+        layout(constraints.maxWidth, y + rowH) { ps.forEachIndexed { i, p -> p.placeRelative(pos[i].first, pos[i].second) } }
+    }
+}
+
+private fun copy(context: Context, text: String) {
+    (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("code", text))
+    Toast.makeText(context, context.getString(R.string.copied), Toast.LENGTH_SHORT).show()
+}
+
+/**
+ * "Sign in with GitHub" through the browser (OAuth Device Flow): shows the user code with a copy button,
+ * opens github.com/login/device, polls until the user approves, then hands the token to [onToken].
+ * Leaving the screen cancels polling.
+ */
+@Composable
+fun DeviceFlowPanel(enabled: Boolean = true, onToken: (String) -> Unit) {
+    val context = LocalContext.current
+    var code by remember { mutableStateOf<DeviceFlow.Code?>(null) }
+    var running by remember { mutableStateOf(false) }
+    var attempt by remember { mutableIntStateOf(0) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val cs = MaterialTheme.colorScheme
+
+    LaunchedEffect(attempt) {
+        if (attempt == 0) return@LaunchedEffect
+        running = true; error = null; code = null
+        try {
+            val flow = DeviceFlow()
+            val c = flow.start()
+            code = c
+            copy(context, c.userCode)
+            openUrl(context, c.verificationUri)
+            val token = flow.await(c)
+            code = null
+            onToken(token)
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e
+        } catch (e: Exception) { error = e.message ?: e.javaClass.simpleName; code = null }
+        running = false
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        val c = code
+        if (c == null) {
+            PillButton(stringResource(if (error != null) R.string.try_again else R.string.gh_signin_browser), { attempt++ },
+                style = PillStyle.PRIMARY, enabled = enabled && !running, modifier = Modifier.fillMaxWidth())
+            if (running) LinearProgressIndicator(Modifier.fillMaxWidth())
+        } else {
+            Text(stringResource(R.string.gh_device_code_hint), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+            Ltr {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.clip(RoundedCornerShape(10.dp)).background(cs.primary.copy(alpha = 0.12f)).padding(horizontal = 14.dp, vertical = 8.dp)) {
+                        Text(c.userCode, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 22.sp, letterSpacing = 2.sp)
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    IconButton(onClick = { copy(context, c.userCode) }) { Icon(painterResource(R.drawable.ic_line_copy), stringResource(R.string.copy_code), Modifier.size(20.dp)) }
+                }
+            }
+            PillButton(stringResource(R.string.gh_open_device), { openUrl(context, c.verificationUri) }, small = true)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp); Spacer(Modifier.width(8.dp))
+                Text(stringResource(R.string.gh_waiting), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+            }
+        }
+        error?.let { Text("⚠ $it", color = cs.error, style = MaterialTheme.typography.bodySmall) }
+    }
+}

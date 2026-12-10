@@ -65,6 +65,8 @@ class AgentManager(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val jobs = java.util.concurrent.ConcurrentHashMap<Long, Job>()
     private val pendingChanges = java.util.concurrent.ConcurrentHashMap<Long, CompletableDeferred<Boolean>>()
+    /** request_connection cards waiting for the user: tool-message id → tool result text (never contains the secret). */
+    private val pendingConnections = java.util.concurrent.ConcurrentHashMap<Long, CompletableDeferred<String>>()
     private val callsSer = ListSerializer(ToolCall.serializer())
     private val attSer = ListSerializer(Attachment.serializer())
     private val subSemaphore = Semaphore(3)
@@ -96,12 +98,108 @@ class AgentManager(
         try { d.await() } finally { if (confirm.value?.deferred === d) confirm.value = null }
     }
 
+    // ------------------------------------------------------------------ GitHub accounts & connections
+
+    /** The GitHub account a project uses (its own choice, else the default account). */
+    suspend fun githubAccountFor(project: String?): com.pocketagent.app.git.GitHubAccount? =
+        com.pocketagent.app.git.GitHubAccounts.resolve(secure.githubAccounts.value, secure.githubDefault.value,
+            project?.takeUnless { isGeneral(it) }?.let { dao.projectGithubAccount(it) })
+
+    suspend fun setProjectGithubAccount(project: String, login: String?) = dao.upsertProjectSettings(ProjectSettingsEntity(project, login))
+
+    /** Commit author: the repository's own git config, else Settings → Git identity, else the project's GitHub account. */
+    suspend fun authorFor(project: String): Pair<String, String> {
+        GitService.repoIdentity(projects.dir(project))?.let { return it }
+        settings.state.value.let { if (it.gitAuthorName.isNotBlank()) return it.gitAuthorName to it.gitAuthorEmail }
+        return githubAccountFor(project)?.identity() ?: ("" to "")
+    }
+
+    /** Sets the repo's git identity from [a] when the project is a repository; returns a line for the agent. */
+    private suspend fun applyGitIdentity(project: String, a: com.pocketagent.app.git.GitHubAccount): String? {
+        val dir = projects.dir(project)
+        if (!GitService.isRepo(dir)) return "The project is not a git repository yet (git_setup with init=true creates one)."
+        val (n, e) = a.identity()
+        return try {
+            GitService.setRepoIdentity(dir, n, e)
+            "Git identity set to $n <$e>. " + (GitService.originUrl(dir)?.let { "origin: $it." } ?: "No origin remote yet (git_setup with remote_url).")
+        } catch (ex: Exception) { "Could not set git identity: ${ex.message}" }
+    }
+
+    private val connectionStore = object : ConnectionStore {
+        override fun providers() = secure.providers.value
+        override fun saveProvider(p: ProviderConfig) = secure.saveProvider(p)
+        override fun githubAccounts() = secure.githubAccounts.value
+        override fun upsertGithub(a: com.pocketagent.app.git.GitHubAccount) = secure.upsertGithubAccount(a)
+        override fun mcpServers() = secure.mcpServers.value
+        override fun saveMcp(c: com.pocketagent.app.mcp.McpServerConfig) { secure.saveMcp(c); mcp.disconnect(c.id) }
+        override fun setSecret(name: String, value: String) = secure.setSecret(name, value)
+        override fun allSecretValues() = secure.allSecretValues()
+    }
+
+    val connections = ConnectionService(
+        store = connectionStore,
+        testProvider = { p -> LlmClients.forProvider(p).listModels().size },
+        githubUser = { t -> com.pocketagent.app.git.GitHubApi(t).userInfo() },
+        testMcp = { cfg -> com.pocketagent.app.mcp.McpClient(cfg).let { c -> try { c.connect(); c.listTools().size } finally { c.close() } } },
+        setProjectAccount = { p, login -> setProjectGithubAccount(p, login) },
+        gitIdentity = { p, a -> applyGitIdentity(p, a) },
+    )
+
+    private suspend fun projectOf(m: MessageEntity): String? = dao.chat(m.chatId)?.projectName?.takeUnless { isGeneral(it) }
+
+    /** The user saved a secret in a connection card. On success the card turns "saved" and the waiting agent continues. */
+    suspend fun submitConnection(messageId: Long, secret: String, via: String = "token"): ConnectionResult {
+        val m = dao.message(messageId) ?: return ConnectionResult(false, "message not found")
+        if (m.changeStatus != "pending") return ConnectionResult(false, "already ${m.changeStatus}")
+        val req = ConnectionRequest.parse(m.toolArgs).first ?: return ConnectionResult(false, "invalid request")
+        val r = connections.submit(req, secret, projectOf(m), via)
+        if (r.ok) finishConnection(m, "saved", r.text)
+        return r
+    }
+
+    /** GitHub card: use an account that is already connected. */
+    suspend fun useGithubAccountFor(messageId: Long, login: String): ConnectionResult {
+        val m = dao.message(messageId) ?: return ConnectionResult(false, "message not found")
+        if (m.changeStatus != "pending") return ConnectionResult(false, "already ${m.changeStatus}")
+        val r = connections.useGithubAccount(login, projectOf(m))
+        if (r.ok) finishConnection(m, "saved", r.text)
+        return r
+    }
+
+    fun cancelConnection(messageId: Long) {
+        scope.launch { dao.message(messageId)?.takeIf { it.changeStatus == "pending" }?.let { finishConnection(it, "cancelled", ConnectionTexts.CANCELLED) } }
+    }
+
+    private suspend fun finishConnection(m: MessageEntity, state: String, text: String) {
+        dao.updateMessage(m.copy(changeStatus = state, content = text, isError = state != "saved"))
+        val waiting = pendingConnections.remove(m.id)
+        if (waiting != null) waiting.complete(text)
+        // the agent that asked is gone (app was closed): continue the task now that the connection is saved
+        else if (state == "saved" && !isRunning(m.chatId) && dao.messages(m.chatId).lastOrNull()?.id == m.id) start(m.chatId) { runMain(m.chatId) }
+    }
+
+    private suspend fun requestConnection(io: LoopIo, tc: ToolCall) {
+        val (req, err) = ConnectionRequest.parse(tc.arguments)
+        if (req == null) { io.onTool(tc, err ?: "invalid arguments", true); return }
+        if (io !is ChatIo) { io.onTool(tc, ConnectionTexts.SUBAGENT, true); return }
+        if (req.kind == ConnectionKind.MCP && connections.mcpServer(req.name) == null) {
+            io.onTool(tc, "No MCP server named '${req.name}'. Configured: " + secure.mcpServers.value.joinToString { it.name }.ifEmpty { "(none) — the user adds servers in Settings → MCP" }, true); return
+        }
+        val id = dao.insertMessage(MessageEntity(chatId = io.chatId, role = "tool", toolCallId = tc.id, toolName = tc.name,
+            toolArgs = tc.arguments, content = "", changeStatus = "pending"))
+        io.setStatus("awaiting_connection")
+        AgentService.notifyAttention(context, req.kind.label)
+        val d = CompletableDeferred<String>()
+        pendingConnections[id] = d
+        try { d.await() } finally { pendingConnections.remove(id) }
+    }
+
     // ------------------------------------------------------------------ tools wiring
 
     fun executorFor(project: String) = ToolExecutor(
         root = projects.dir(project),
-        githubToken = { secure.githubToken.value },
-        gitAuthor = { settings.state.value.let { it.gitAuthorName.ifBlank { secure.githubLogin ?: "" } to it.gitAuthorEmail } },
+        githubAccount = { githubAccountFor(project) },
+        gitAuthor = { authorFor(project) },
         confirm = { t, m -> askConfirm(t, m) },
         ext = ExtraTools(
             root = projects.dir(project), skills = skills, memory = memory,
@@ -319,7 +417,11 @@ class AgentManager(
                 dao.insertMessage(MessageEntity(chatId = chatId, role = "system", content = "⚠ ${e.message ?: e.javaClass.simpleName}", isError = true))
             } finally {
                 withContext(NonCancellable) {
-                    dao.messages(chatId).filter { it.changeStatus == "pending" && it.content.isEmpty() }.forEach {
+                    dao.messages(chatId).filter { it.changeStatus == "pending" && it.toolName == "request_connection" }.forEach {
+                        pendingConnections.remove(it.id)
+                        dao.updateMessage(it.copy(changeStatus = "cancelled", content = "Cancelled: the agent stopped before the connection was saved.", isError = true))
+                    }
+                    dao.messages(chatId).filter { it.changeStatus == "pending" && it.content.isEmpty() && it.toolName != "request_connection" }.forEach {
                         pendingChanges.remove(it.id)
                         dao.updateMessage(it.copy(changeStatus = "rejected", content = "Cancelled: the user stopped the agent before reviewing this change.", isError = true))
                     }
@@ -417,6 +519,7 @@ class AgentManager(
 
     private fun generalPrompt(): String = buildString {
         appendLine("You are Pocket Agent, a helpful, precise AI assistant in a mobile chat app. Reply in the user's language. Use Markdown; put code in fenced blocks with a language tag.")
+        appendLine("If the user wants to connect an AI provider key, GitHub or another secret, call request_connection (a secure card); never ask them to paste keys or tokens into the chat.")
         val g = memory.read("global", null).take(3000)
         if (g.isNotBlank()) { appendLine(); appendLine("# What the user asked you to remember"); appendLine(g) }
         settings.state.value.globalRules.takeIf { it.isNotBlank() }?.let { appendLine(); appendLine("# User rules"); appendLine(it) }
@@ -446,6 +549,8 @@ class AgentManager(
             appendLine("Shell: " + exec.describeForAgent() + " For dev servers use run_command with keep_running=true, then stop_process(id).")
             appendLine("Use codebase_search to locate code by meaning before reading files; search_code for exact text.")
             if (mcpCount > 0) appendLine("MCP tools (named server__tool) are available from the user's MCP servers.")
+            appendLine("Secrets: when a task needs a missing or rejected API key, token or GitHub login, call request_connection (the user enters it in a secure card; you get only the test result). Never ask for secrets in chat and never print them.")
+            appendLine("GitHub: after an account is connected call git_setup (sets the repo's git name/email and, if you know it, remote_url), commit with git_commit; git_push and PRs always ask the user for approval.")
             appendLine("For a GitHub issue task: read the issue, create a branch (e.g. fix/issue-N), make the changes, git_commit, then github_create_pr with 'Fixes #N' in the body.")
             if (!isSub && mode != AgentMode.ASK) appendLine("For large tasks you can delegate independent parts with spawn_subagent (they run in parallel).")
             if (sk.isNotEmpty()) {
@@ -468,7 +573,7 @@ class AgentManager(
         override suspend fun history(): List<LlmMessage> {
             val msgs = dao.messages(chatId).filter { !it.compacted }
             val lastImgUsers = msgs.filter { it.role == "user" && it.attachmentsJson != null }.takeLast(3).map { it.id }.toSet()
-            return sanitize(msgs.mapNotNull { toLlm(it, it.id in lastImgUsers) })
+            return ContextRedaction.forModel(sanitize(msgs.mapNotNull { toLlm(it, it.id in lastImgUsers) }), secure.allSecretValues())
         }
         override suspend fun onAssistant(r: LlmResult) {
             dao.insertMessage(MessageEntity(chatId = chatId, role = "assistant", content = r.text,
@@ -519,7 +624,7 @@ class AgentManager(
         private fun upd(f: (SubProgress) -> SubProgress) = subagents.update { m ->
             m + (parent.chatId to (m[parent.chatId] ?: emptyList()).map { if (it.id == subId) f(it) else it })
         }
-        override suspend fun history() = sanitize(msgs)
+        override suspend fun history() = ContextRedaction.forModel(sanitize(msgs), secure.allSecretValues())
         override suspend fun onAssistant(r: LlmResult) {
             msgs += LlmMessage("assistant", r.text, r.toolCalls); steps++
             parent.addTokens(r.inputTokens, r.outputTokens)
@@ -580,7 +685,7 @@ class AgentManager(
             val history = io.history()
             val general = isGeneral(chat.projectName)
             val routes: Map<String, McpRoute> = if (mode == AgentMode.AGENT && !general) try { mcp.agentTools() } catch (e: Exception) { emptyMap() } else emptyMap()
-            val tools = if (general) emptyList() else ToolSpecs.forMode(mode).filter { !isSub || it.name != "spawn_subagent" } + mcp.specs(routes)
+            val tools = if (general) ToolSpecs.all.filter { it.name == "request_connection" } else ToolSpecs.forMode(mode).filter { !isSub || (it.name != "spawn_subagent" && it.name != "request_connection") } + mcp.specs(routes)
             io.setStatus("thinking"); io.beginStream()
             val result = try {
                 client.complete(LlmRequest(model, if (general) generalPrompt() else systemPrompt(chat, mode, isSub, history, routes.size), history, tools)) { io.onDelta(it) }
@@ -610,6 +715,7 @@ class AgentManager(
     }
 
     private suspend fun executeOne(io: LoopIo, exec: ToolExecutor, tc: ToolCall, mode: AgentMode, routes: Map<String, McpRoute>) {
+        if (tc.name == "request_connection") { requestConnection(io, tc); return }
         val route = routes[tc.name]
         if (mode != AgentMode.AGENT && tc.name !in ToolSpecs.READ_ONLY) {
             io.onTool(tc, "Tool '${tc.name}' is not allowed in ${mode.key} mode.", true); return
@@ -646,7 +752,7 @@ class AgentManager(
                     "tool" -> appendLine("TOOL ${m.toolName}: ${m.content.take(1500)}")
                 }
             }
-        }.takeLast(120_000)
+        }.takeLast(120_000).let { SecretRedactor.redact(it, secure.allSecretValues()) }
         val res = client.complete(LlmRequest(model,
             "You compress coding-agent conversations. Write a dense summary preserving: user goals, decisions, files touched and their current state, important code facts, open TODOs. Max ~600 words.",
             listOf(LlmMessage("user", (chat.summary?.let { "Previous summary:\n$it\n\n" } ?: "") + "Conversation to summarize:\n$transcript")),

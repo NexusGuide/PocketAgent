@@ -64,6 +64,13 @@ data class TerminalEntry(
     val durationMs: Long = 0,
 )
 
+/** v1.2: per-project settings kept outside the project folder (so they are never committed). */
+@Entity(tableName = "project_settings")
+data class ProjectSettingsEntity(
+    @PrimaryKey val projectName: String,
+    val githubAccount: String? = null,     // login of the GitHub account used for clone/push/API; null → default account
+)
+
 @Dao
 interface ChatDao {
     @Query("SELECT * FROM chats WHERE projectName = :project ORDER BY updatedAt DESC")
@@ -127,6 +134,15 @@ interface ChatDao {
     @Query("DELETE FROM messages WHERE chatId = :chatId AND id > :afterId")
     suspend fun deleteMessagesAfter(chatId: Long, afterId: Long)
 
+    // per-project settings
+    @Query("SELECT * FROM project_settings WHERE projectName = :project")
+    fun projectSettingsFlow(project: String): Flow<ProjectSettingsEntity?>
+    @Query("SELECT githubAccount FROM project_settings WHERE projectName = :project")
+    suspend fun projectGithubAccount(project: String): String?
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun upsertProjectSettings(e: ProjectSettingsEntity)
+    @Query("DELETE FROM project_settings WHERE projectName = :project") suspend fun deleteProjectSettings(project: String)
+    @Query("UPDATE project_settings SET githubAccount = NULL WHERE githubAccount = :login COLLATE NOCASE") suspend fun clearGithubAccount(login: String)
+
     // terminal
     @Query("SELECT * FROM terminal WHERE projectName = :project ORDER BY id DESC LIMIT 200")
     fun terminalFor(project: String): Flow<List<TerminalEntry>>
@@ -135,7 +151,7 @@ interface ChatDao {
     @Query("DELETE FROM terminal WHERE projectName = :project") suspend fun clearTerminal(project: String)
 }
 
-@Database(entities = [ChatEntity::class, MessageEntity::class, TerminalEntry::class], version = 3, exportSchema = true)
+@Database(entities = [ChatEntity::class, MessageEntity::class, TerminalEntry::class, ProjectSettingsEntity::class], version = 4, exportSchema = true)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun chatDao(): ChatDao
     companion object {
@@ -157,13 +173,19 @@ abstract class AppDatabase : RoomDatabase() {
             override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) { MIGRATION_2_3_SQL.forEach { db.execSQL(it) } }
         }
 
+        /** v1.2 part 2: project_settings (per-project GitHub account). SQL mirrors schemas/4.json (checked by MigrationTest). */
+        val MIGRATION_3_4_SQL = listOf("CREATE TABLE IF NOT EXISTS `project_settings` (`projectName` TEXT NOT NULL, `githubAccount` TEXT, PRIMARY KEY(`projectName`))")
+        val MIGRATION_3_4 = object : androidx.room.migration.Migration(3, 4) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) { MIGRATION_3_4_SQL.forEach { db.execSQL(it) } }
+        }
+
         /** Escapes a user search term for a LIKE pattern with ESCAPE '\\' and wraps it in %…%. */
         fun likePattern(term: String): String = "%" + term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
 
         const val TERMINAL_SQL = "CREATE TABLE IF NOT EXISTS `terminal` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `projectName` TEXT NOT NULL, `command` TEXT NOT NULL, `cwd` TEXT NOT NULL, `stdout` TEXT NOT NULL, `stderr` TEXT NOT NULL, `exitCode` INTEGER, `error` TEXT, `source` TEXT NOT NULL, `running` INTEGER NOT NULL, `startedAt` INTEGER NOT NULL, `durationMs` INTEGER NOT NULL)"
 
         fun build(context: Context) = Room.databaseBuilder(context, AppDatabase::class.java, "pocketagent.db")
-            .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
             .fallbackToDestructiveMigrationOnDowngrade()
             .build()
     }
