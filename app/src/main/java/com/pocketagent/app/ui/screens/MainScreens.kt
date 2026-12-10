@@ -32,6 +32,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.focus.focusRequester
@@ -141,12 +143,12 @@ private data class Suggestion(val title: Int, val sub: String, val icon: Int, va
 private fun ChatHome(nav: NavController) {
     val app = PocketAgentApp.instance
     val scope = rememberCoroutineScope()
-    val context = LocalContext.current
     val chats by app.db.chatDao().chatsFor(AgentManager.GENERAL).collectAsStateWithLifecycle(emptyList())
     val providers by app.secure.providers.collectAsStateWithLifecycle()
     val s by app.settings.state.collectAsStateWithLifecycle()
     var input by remember { mutableStateOf(androidx.compose.ui.text.input.TextFieldValue("")) }
-    var attachments by remember { mutableStateOf(listOf<com.pocketagent.app.data.Attachment>()) }
+    val atts = rememberComposerAttachments()
+    val voice = rememberVoiceInput { t -> input = androidx.compose.ui.text.input.TextFieldValue(t, androidx.compose.ui.text.TextRange(t.length)) }
     var showModelPicker by remember { mutableStateOf(false) }
     var showCreate by remember { mutableStateOf(false) }
     val focus = remember { androidx.compose.ui.focus.FocusRequester() }
@@ -157,9 +159,6 @@ private fun ChatHome(nav: NavController) {
     fun prefill(text: String) {
         input = androidx.compose.ui.text.input.TextFieldValue(text, androidx.compose.ui.text.TextRange(text.length))
         runCatching { focus.requestFocus() }
-    }
-    val pickFile = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.GetContent()) { uri ->
-        if (uri != null) scope.launch { try { attachments = attachments + app.agent.importAttachment(uri) } catch (e: Exception) { Toast.makeText(context, e.message, Toast.LENGTH_LONG).show() } }
     }
     // "find & fix a bug" opens an agent chat in the most recently used project (the general chat has no project tools)
     var lastProject by remember { mutableStateOf<String?>(null) }
@@ -237,21 +236,18 @@ private fun ChatHome(nav: NavController) {
                 }
             }
         }
-        if (attachments.isNotEmpty()) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            attachments.forEach { a ->
-                InputChip(selected = false, onClick = { attachments = attachments - a },
-                    label = { Text(a.name.take(24), style = MaterialTheme.typography.labelMedium) }, trailingIcon = { Icon(painterResource(R.drawable.ic_line_close), null, Modifier.size(14.dp)) })
-            }
-        }
         HomeComposer(
             input = input, onInput = { input = it }, focus = focus, model = model.ifBlank { stringResource(R.string.no_provider) }, brand = brandIcon(provider?.type),
-            canSend = input.text.isNotBlank() && providers.isNotEmpty(),
-            onAttachImage = { pickFile.launch("image/*") }, onAttachFile = { pickFile.launch("*/*") },
+            canSend = atts.canSend(input.text) && providers.isNotEmpty(), attachments = atts, voice = voice,
             onModel = { if (providers.isEmpty()) nav.navigate("accounts") else showModelPicker = true },
             onSend = {
-                val t = input.text.trim(); val atts = attachments
-                input = androidx.compose.ui.text.input.TextFieldValue(""); attachments = emptyList()
-                scope.launch { nav.navigate(Routes.chat(newGeneralChat(t, atts))) }
+                val t = input.text.trim()
+                if (atts.canSend(t)) {
+                    voice.cancel()
+                    val ready = atts.takeReady()
+                    input = androidx.compose.ui.text.input.TextFieldValue("")
+                    scope.launch { nav.navigate(Routes.chat(newGeneralChat(t, ready))) }
+                }
             },
         )
     }
@@ -262,38 +258,35 @@ private fun ChatHome(nav: NavController) {
     }
 }
 
-/** Home composer: multi-line input, then + (attach), model chip, mic (placeholder until voice input lands), send. */
+/** Home composer: attachment strip, multi-line input, then + (camera / photo / file), model chip, mic (dictation), send. */
 @Composable
 private fun HomeComposer(
     input: androidx.compose.ui.text.input.TextFieldValue, onInput: (androidx.compose.ui.text.input.TextFieldValue) -> Unit, focus: androidx.compose.ui.focus.FocusRequester,
-    model: String, brand: Int?, canSend: Boolean, onAttachImage: () -> Unit, onAttachFile: () -> Unit, onModel: () -> Unit, onSend: () -> Unit,
+    model: String, brand: Int?, canSend: Boolean, attachments: ComposerAttachments, voice: VoiceInput, onModel: () -> Unit, onSend: () -> Unit,
 ) {
     val g = LocalGlass.current
-    val context = LocalContext.current
     var attachMenu by remember { mutableStateOf(false) }
-    val soon = stringResource(R.string.voice_soon)
     Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 12.dp, vertical = 8.dp)
         .clip(RoundedCornerShape(24.dp)).background(if (g.dark) Color(0xF01B1D29) else Color(0xF7FFFFFF)).border(1.dp, g.stroke, RoundedCornerShape(24.dp))
         .padding(horizontal = 8.dp, vertical = 6.dp)) {
+        ComposerAttachmentStrip(attachments)
         Box(Modifier.fillMaxWidth().heightIn(min = 40.dp, max = 180.dp).padding(horizontal = 10.dp, vertical = 8.dp)) {
-            if (input.text.isEmpty()) Text(stringResource(R.string.ask_anything), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyLarge)
+            if (input.text.isEmpty()) Text(stringResource(if (voice.listening) R.string.voice_listening else R.string.ask_anything),
+                color = if (voice.listening) Color(0xFFE5484D) else MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyLarge)
             BasicTextField(input, onInput, textStyle = MaterialTheme.typography.bodyLarge.forContent(input.text).copy(color = MaterialTheme.colorScheme.onSurface, textDirection = TextDirection.Content),
                 cursorBrush = SolidColor(MaterialTheme.colorScheme.primary), modifier = Modifier.fillMaxWidth().focusRequester(focus))
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box {
                 ComposerIcon(R.drawable.ic_line_plus, stringResource(R.string.attach), filled = true) { attachMenu = true }
-                DropdownMenu(attachMenu, { attachMenu = false }) {
-                    MenuItem(stringResource(R.string.attach_image), R.drawable.ic_line_image) { attachMenu = false; onAttachImage() }
-                    MenuItem(stringResource(R.string.attach_file), R.drawable.ic_line_file) { attachMenu = false; onAttachFile() }
-                }
+                AttachMenu(attachMenu, { attachMenu = false }, onCamera = attachments::openCamera, onPhoto = attachments::pickPhotos, onFile = attachments::pickFiles)
             }
             Spacer(Modifier.width(6.dp))
             ModelChip(model, brand, onModel, Modifier.weight(1f, fill = false))
             Spacer(Modifier.weight(1f))
-            ComposerIcon(R.drawable.ic_line_mic, stringResource(R.string.voice_input)) { Toast.makeText(context, soon, Toast.LENGTH_SHORT).show() }
+            VoiceMicButton(voice) { input.text }
             Spacer(Modifier.width(4.dp))
-            SendButton(enabled = canSend, running = false, onSend = onSend)
+            SendButton(enabled = canSend, running = false, waiting = attachments.preparing, onSend = onSend)
         }
     }
 }
@@ -325,11 +318,19 @@ fun Modifier.animateItemCompat(): Modifier = this
 
 /** Round gradient send / stop button. */
 @Composable
-fun SendButton(enabled: Boolean, running: Boolean, onStop: () -> Unit = {}, onSend: () -> Unit) {
+fun SendButton(enabled: Boolean, running: Boolean, waiting: Boolean = false, onStop: () -> Unit = {}, onSend: () -> Unit) {
     val g = LocalGlass.current
     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
     val bg = if (running) Brush.linearGradient(listOf(MaterialTheme.colorScheme.error, MaterialTheme.colorScheme.error))
         else if (enabled) Brush.linearGradient(listOf(g.accent.primary, g.accent.secondary)) else SolidColor(g.cardStrong)
+    if (waiting && !running) {
+        // attachments still preparing: send is held until they are ready
+        val desc = stringResource(R.string.attach_preparing)
+        Box(Modifier.size(38.dp).clip(CircleShape).background(g.cardStrong).semantics { contentDescription = desc }, contentAlignment = Alignment.Center) {
+            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = g.accent.primary)
+        }
+        return
+    }
     Box(Modifier.size(38.dp).clip(CircleShape).background(bg).clickable(enabled = enabled || running) {
         haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
         if (running) onStop() else onSend()

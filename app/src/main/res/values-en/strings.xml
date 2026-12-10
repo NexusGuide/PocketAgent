@@ -42,8 +42,13 @@
     <string name="approval">Approval</string>
     <string name="ask_anything">Ask anything…</string>
     <string name="attach">Attach</string>
+    <string name="attach_camera">Camera</string>
+    <string name="attach_failed">Couldn\'t attach: %1$s</string>
     <string name="attach_file">File</string>
     <string name="attach_image">Image</string>
+    <string name="attach_photo">Photo</string>
+    <string name="attach_preparing">Preparing attachments…</string>
+    <string name="attach_remove">Remove attachment</string>
     <string name="auth_header">Auth header</string>
     <string name="auth_value">Value (e.g. Bearer …)</string>
     <string name="auto_approve">Auto-approve edits</string>
@@ -70,6 +75,8 @@
     <string name="builtin_title">Built-in Linux</string>
     <string name="builtin_unavailable">Not available for %1$s</string>
     <string name="call_tool">Call tool</string>
+    <string name="camera_denied">Camera permission denied. You can enable it in Android settings.</string>
+    <string name="camera_unavailable">No camera app found.</string>
     <string name="cancel">Cancel</string>
     <string name="changes">Changes</string>
     <string name="clear">Clear</string>
@@ -168,6 +175,7 @@
     <string name="export_zip">Export as ZIP</string>
     <string name="fetch">Fetch</string>
     <string name="fetch_models">Fetch models</string>
+    <string name="file_missing">This file is no longer available.</string>
     <string name="file_too_large">File is too large for the editor.</string>
     <string name="filter_models">Filter models</string>
     <string name="find">Find</string>
@@ -283,6 +291,7 @@
     <string name="new_project">New project</string>
     <string name="new_skill">New skill</string>
     <string name="next">Next</string>
+    <string name="no_app_to_open">No app can open this file, so sharing instead.</string>
     <string name="no_changes">No changes.</string>
     <string name="no_chats">No chats yet.</string>
     <string name="no_chats_yet">No chats yet</string>
@@ -495,8 +504,17 @@
     <string name="unsaved_changes">You have unsaved changes. Save them?</string>
     <string name="value">Value</string>
     <string name="version">Version</string>
+    <string name="voice_denied">Voice input needs microphone permission.</string>
+    <string name="voice_error">Voice input error (%1$d)</string>
     <string name="voice_input">Voice input</string>
-    <string name="voice_soon">Voice input is coming soon</string>
+    <string name="voice_lang_auto">Same as app language</string>
+    <string name="voice_lang_unsupported">This language isn\'t supported by the phone\'s speech service.</string>
+    <string name="voice_language">Voice input language</string>
+    <string name="voice_listening">Listening… tap to stop</string>
+    <string name="voice_network">Voice input needs an internet connection.</string>
+    <string name="voice_no_match">Didn\'t catch that. Try again.</string>
+    <string name="voice_stop">Stop recording</string>
+    <string name="voice_unavailable">No speech recognition service is installed. Install or enable “Speech Services by Google”.</string>
     <string name="waiting_for_termux">Waiting for Termux…</string>
     <string name="welcome_body">To start, add an API key for a provider (OpenAI, Anthropic, Gemini, OpenRouter, DeepSeek, Groq, or any OpenAI-compatible server like Ollama).</string>
     <string name="welcome_title">Welcome to Pocket Agent 👋</string>

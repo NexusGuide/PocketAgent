@@ -123,3 +123,14 @@ java -jar $BT/lib/apksigner.jar verify --verbose --print-certs dist/PocketAgent-
 - OAuth Device Flow (`git/DeviceFlow.kt`) uses the public OAuth App client id `Ov23liwiKbY2JcHHYg9d` (no client secret), scope
   `repo read:user user:email workflow`. Unit-tested with MockWebServer and a fake clock (no real waiting).
 - No new dependencies.
+
+## 14. v1.2 part 3 notes (attachments, camera & voice)
+- No Room schema change (still v4): attachment metadata stays in `messages.attachmentsJson`; `Attachment` gained optional
+  `size`, `width`, `height` (defaults 0, so v1.0/v1.1 rows decode unchanged — covered by `AttachmentsTest`).
+- New permissions: `CAMERA` and `RECORD_AUDIO` (both requested at runtime, only when the user taps Camera / mic);
+  `uses-feature` camera, camera.any, microphone all `required=false`. `<queries>` adds `android.speech.RecognitionService`
+  (needed for `SpeechRecognizer.isRecognitionAvailable` on Android 11+) and `IMAGE_CAPTURE`.
+- Camera uses `ActivityResultContracts.TakePicture` into `cacheDir/camera/` through the existing FileProvider (`cache-path`).
+- Images are EXIF-rotated and downscaled to ≤1568 px JPEG q85 on import (pure math in `util/Attachments.kt`, unit-tested).
+- Voice input: platform `SpeechRecognizer` (no new library); language from Settings → App → Voice input language (auto/fa-IR/en-US).
+- New line icons (camera, file_text, file_code, file_archive, file_media, stop) via `tools/gen_icons.py`. No new dependencies.

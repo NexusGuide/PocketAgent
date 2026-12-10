@@ -44,6 +44,7 @@ data class Settings(
     val onboardingDone: Boolean = false,
     val chatProvider: String = "",
     val chatModel: String = "",
+    val voiceLanguage: String = "auto",      // v1.2: auto (follow app language) | fa | en
 )
 
 /** Plain (non-secret) settings. */
@@ -79,6 +80,7 @@ class SettingsStore(context: Context) {
         onboardingDone = prefs.getBoolean("onboardingDone", prefs.contains("theme") || prefs.getBoolean("firstRunDone", false)),
         chatProvider = prefs.getString("chatProvider", "")!!,
         chatModel = prefs.getString("chatModel", "")!!,
+        voiceLanguage = prefs.getString("voiceLanguage", "auto")!!,
     )
 
     fun update(f: (Settings) -> Settings) {
@@ -109,6 +111,7 @@ class SettingsStore(context: Context) {
             .putBoolean("onboardingDone", n.onboardingDone)
             .putString("chatProvider", n.chatProvider)
             .putString("chatModel", n.chatModel)
+            .putString("voiceLanguage", n.voiceLanguage)
             .apply()
         _state.value = n
     }

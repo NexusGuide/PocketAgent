@@ -191,5 +191,9 @@ abstract class AppDatabase : RoomDatabase() {
     }
 }
 
+/**
+ * A file attached to a user message, stored as JSON in messages.attachmentsJson (no Room schema change).
+ * v1.2 adds [size] (bytes, 0 = unknown for v1.0/v1.1 rows), [width]/[height] (images, 0 = unknown).
+ */
 @kotlinx.serialization.Serializable
-data class Attachment(val name: String, val mime: String, val path: String)
+data class Attachment(val name: String, val mime: String, val path: String, val size: Long = 0, val width: Int = 0, val height: Int = 0)
