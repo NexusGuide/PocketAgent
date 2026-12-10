@@ -20,16 +20,23 @@ class OpenAiCompatClient(private val p: ProviderConfig) : LlmClient {
         return this
     }
 
-    private fun buildBody(req: LlmRequest, includeUsage: Boolean): JsonObject = buildJsonObject {
-        put("model", req.model)
+    /** v1.3: [plan] carries the effort parameters (EffortMap); [echoReasoning] sends DeepSeek reasoning_content back within the open turn. */
+    internal fun buildBody(req: LlmRequest, includeUsage: Boolean, plan: EffortPlan = EffortPlan.NONE, echoReasoning: Boolean = true): JsonObject = buildJsonObject {
+        val model = plan.modelOverride ?: req.model
+        put("model", model)
         put("stream", true)
+        EffortMap.applyOpenAi(plan, this)
+        // DeepSeek thinking mode with tools: the reasoning of the current turn's tool sub-turns goes back (earlier turns are dropped)
+        val lastUser = req.messages.indexOfLast { it.role == "user" }
+        val echo = echoReasoning && p.type == ProviderType.DEEPSEEK && "reasoner" in model.lowercase()
         if (includeUsage) putJsonObject("stream_options") { put("include_usage", true) }
         putJsonArray("messages") {
             if (req.system.isNotBlank()) addJsonObject { put("role", "system"); put("content", req.system) }
-            for (m in req.messages) {
+            for ((mi, m) in req.messages.withIndex()) {
                 when (m.role) {
                     "assistant" -> addJsonObject {
                         put("role", "assistant")
+                        if (echo && mi > lastUser) m.toolCalls.firstOrNull()?.thinking?.let { put("reasoning_content", it) }
                         if (m.content.isNotEmpty() || m.toolCalls.isEmpty()) put("content", m.content) else put("content", JsonNull)
                         if (m.toolCalls.isNotEmpty()) putJsonArray("tool_calls") {
                             m.toolCalls.forEach { tc ->
@@ -68,21 +75,32 @@ class OpenAiCompatClient(private val p: ProviderConfig) : LlmClient {
         }
     }
 
-    override suspend fun complete(req: LlmRequest, onDelta: (String) -> Unit): LlmResult {
-        return try {
-            doComplete(req, onDelta, includeUsage = p.type != ProviderType.CUSTOM)
-        } catch (e: LlmException) {
-            // Some servers reject stream_options; retry once without it.
-            if (e.message?.contains("stream_options") == true || (e.message?.startsWith("HTTP 400") == true && p.type != ProviderType.CUSTOM && e.message!!.contains("include_usage")))
-                doComplete(req, onDelta, includeUsage = false)
-            else throw e
+    override suspend fun complete(req: LlmRequest, onDelta: (String) -> Unit): LlmResult =
+        EffortMap.withFallback(p, req.model, req.effort) { plan -> completeWith(req, plan, onDelta) }
+
+    private suspend fun completeWith(req: LlmRequest, plan: EffortPlan, onDelta: (String) -> Unit): LlmResult {
+        var echo = true
+        var usage = p.type != ProviderType.CUSTOM
+        var retried = 0
+        while (true) {
+            try {
+                return doComplete(req, onDelta, usage, plan, echo)
+            } catch (e: LlmException) {
+                val msg = e.message ?: ""
+                if (retried++ >= 2) throw e
+                // Some servers reject stream_options; retry without it.
+                if (usage && (msg.contains("stream_options") || (msg.startsWith("HTTP 400") && p.type != ProviderType.CUSTOM && msg.contains("include_usage")))) { usage = false; continue }
+                // v1.3: a DeepSeek model that does not take reasoning_content back
+                if (echo && p.type == ProviderType.DEEPSEEK && msg.contains("reasoning_content")) { echo = false; continue }
+                throw e
+            }
         }
     }
 
     private class PartialCall(var id: String = "", var name: String = "", val args: StringBuilder = StringBuilder())
 
-    private suspend fun doComplete(req: LlmRequest, onDelta: (String) -> Unit, includeUsage: Boolean): LlmResult {
-        val body = AppJson.encodeToString(JsonObject.serializer(), buildBody(req, includeUsage))
+    private suspend fun doComplete(req: LlmRequest, onDelta: (String) -> Unit, includeUsage: Boolean, plan: EffortPlan, echo: Boolean): LlmResult {
+        val body = AppJson.encodeToString(JsonObject.serializer(), buildBody(req, includeUsage, plan, echo))
         val request = Request.Builder().url("$base/chat/completions").auth()
             .header("Accept", "text/event-stream")
             .post(body.toRequestBody("application/json".toMediaType())).build()
@@ -90,21 +108,20 @@ class OpenAiCompatClient(private val p: ProviderConfig) : LlmClient {
             if (!resp.isSuccessful) throw Http.httpError(resp)
             val text = StringBuilder()
             val calls = sortedMapOf<Int, PartialCall>()
-            var inTok = 0L; var outTok = 0L; var finish: String? = null
+            var inTok = 0L; var outTok = 0L; var reasonTok = 0L; var finish: String? = null
+            val reasoning = StringBuilder()
             Http.readSse(resp) { _, data ->
                 if (data == "[DONE]") return@readSse
                 val obj = try { AppJson.parseToJsonElement(data).jsonObject } catch (e: Exception) { return@readSse }
                 obj["error"]?.let { throw LlmException(it.toString().take(1000)) }
-                (obj["usage"] as? JsonObject)?.let { u ->
-                    u["prompt_tokens"]?.jsonPrimitive?.longOrNull?.let { inTok = it }
-                    u["completion_tokens"]?.jsonPrimitive?.longOrNull?.let { outTok = it }
-                }
+                (obj["usage"] as? JsonObject)?.let { u -> LlmUsage.read(u)?.let { (i, o, r) -> inTok = i; outTok = o; reasonTok = r } }
                 val choices = obj["choices"] as? JsonArray ?: return@readSse
                 for (ch in choices) {
                     val c = ch.jsonObject
                     (c["finish_reason"] as? JsonPrimitive)?.contentOrNull?.let { finish = it }
                     val delta = c["delta"] as? JsonObject ?: c["message"] as? JsonObject ?: continue
                     (delta["content"] as? JsonPrimitive)?.contentOrNull?.let { if (it.isNotEmpty()) { text.append(it); onDelta(it) } }
+                    if (p.type == ProviderType.DEEPSEEK) (delta["reasoning_content"] as? JsonPrimitive)?.contentOrNull?.let { reasoning.append(it) }
                     (delta["tool_calls"] as? JsonArray)?.forEachIndexed { pos, tcEl ->
                         val tc = tcEl.jsonObject
                         val idx = tc["index"]?.jsonPrimitive?.intOrNull ?: pos
@@ -117,10 +134,11 @@ class OpenAiCompatClient(private val p: ProviderConfig) : LlmClient {
                     }
                 }
             }
-            val toolCalls = calls.values.filter { it.name.isNotBlank() }.map {
-                ToolCall(it.id.ifBlank { "call_" + UUID.randomUUID().toString().take(12) }, it.name, it.args.toString().ifBlank { "{}" })
+            val toolCalls = calls.values.filter { it.name.isNotBlank() }.mapIndexed { i, it ->
+                ToolCall(it.id.ifBlank { "call_" + UUID.randomUUID().toString().take(12) }, it.name, it.args.toString().ifBlank { "{}" },
+                    thinking = if (i == 0 && reasoning.isNotEmpty()) reasoning.toString() else null)
             }
-            LlmResult(text.toString(), toolCalls, inTok, outTok, finish)
+            LlmResult(text.toString(), toolCalls, inTok, outTok, finish, reasonTok)
         }
     }
 
@@ -149,5 +167,20 @@ class OpenAiCompatClient(private val p: ProviderConfig) : LlmClient {
                 FloatArray(arr.size) { i -> arr[i].jsonPrimitive.float }
             }
         }
+    }
+}
+
+/** v1.3: token usage of an OpenAI-compatible response, counting reasoning tokens as output. */
+object LlmUsage {
+    /** (input, output, reasoning) from a `usage` object; output is never less than total − prompt (Gemini reports thoughts only in the total). */
+    fun read(u: JsonObject): Triple<Long, Long, Long>? {
+        val inp = (u["prompt_tokens"] as? JsonPrimitive)?.longOrNull
+        val comp = (u["completion_tokens"] as? JsonPrimitive)?.longOrNull
+        if (inp == null && comp == null) return null
+        val total = (u["total_tokens"] as? JsonPrimitive)?.longOrNull
+        val reasoning = ((u["completion_tokens_details"] as? JsonObject)?.get("reasoning_tokens") as? JsonPrimitive)?.longOrNull ?: 0L
+        val i = inp ?: 0L
+        val out = maxOf(comp ?: 0L, if (total != null) total - i else 0L)
+        return Triple(i, out, reasoning)
     }
 }

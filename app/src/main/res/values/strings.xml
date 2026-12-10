@@ -662,4 +662,13 @@
     <string name="usage_low_balance">موجودی کم است؛ حساب را شارژ کنید یا مدل جایگزین تنظیم کنید.</string>
     <string name="usage_reset_msg">شمارنده‌های مصرف همهٔ سرویس‌ها صفر شوند؟</string>
     <string name="reset">بازنشانی</string>
+    <string name="effort_title">میزان تلاش</string>
+    <string name="effort_low">کم</string>
+    <string name="effort_medium">متوسط</string>
+    <string name="effort_high">زیاد</string>
+    <string name="effort_extra">خیلی زیاد</string>
+    <string name="effort_max">حداکثر</string>
+    <string name="effort_recommended">پیشنهادی</string>
+    <string name="effort_max_usage">۵ برابر مصرف یا بیشتر</string>
+    <string name="effort_unsupported">این مدل تنظیم تلاش ندارد؛ چیزی ارسال نمی‌شود.</string>
 </resources>

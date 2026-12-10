@@ -662,4 +662,13 @@
     <string name="usage_low_balance">Low balance: top up the account or set a fallback model.</string>
     <string name="usage_reset_msg">Reset the usage counters of all providers?</string>
     <string name="reset">Reset</string>
+    <string name="effort_title">Effort</string>
+    <string name="effort_low">Low</string>
+    <string name="effort_medium">Medium</string>
+    <string name="effort_high">High</string>
+    <string name="effort_extra">Extra</string>
+    <string name="effort_max">Max</string>
+    <string name="effort_recommended">Recommended</string>
+    <string name="effort_max_usage">5× or more usage</string>
+    <string name="effort_unsupported">This model has no effort control; nothing extra is sent.</string>
 </resources>

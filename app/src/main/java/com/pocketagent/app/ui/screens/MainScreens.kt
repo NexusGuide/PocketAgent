@@ -85,7 +85,7 @@ suspend fun newGeneralChat(prompt: String? = null, attachments: List<com.pocketa
     val s = app.settings.state.value
     val p = app.secure.provider(s.chatProvider.ifBlank { null }) ?: app.secure.providers.value.firstOrNull()
     val model = if (p != null && p.id == s.chatProvider && s.chatModel.isNotBlank()) s.chatModel else p?.model
-    val id = app.db.chatDao().insertChat(ChatEntity(projectName = AgentManager.GENERAL, title = "", providerId = p?.id, model = model, mode = "ask"))
+    val id = app.db.chatDao().insertChat(ChatEntity(projectName = AgentManager.GENERAL, title = "", providerId = p?.id, model = model, mode = "ask", effort = app.settings.lastEffort.key))
     if (prompt != null) app.agent.send(id, prompt, attachments)
     return id
 }
@@ -252,7 +252,8 @@ private fun ChatHome(nav: NavController) {
         )
     }
     if (showCreate) NewProjectDialog(nav) { showCreate = false }
-    if (showModelPicker) ModelPickerDialog(provider?.id, model, onDismiss = { showModelPicker = false }) { pid, m ->
+    if (showModelPicker) ModelPickerDialog(provider?.id, model, onDismiss = { showModelPicker = false },
+        currentEffort = app.settings.lastEffort, onPickEffort = { app.settings.lastEffort = it }) { pid, m ->
         showModelPicker = false
         app.settings.update { it.copy(chatProvider = pid, chatModel = m) }
     }

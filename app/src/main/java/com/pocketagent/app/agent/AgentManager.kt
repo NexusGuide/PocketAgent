@@ -449,6 +449,7 @@ class AgentManager(
         if (isRunning(chatId)) return
         start(chatId) {
             val chat0 = dao.chat(chatId) ?: return@start
+            settings.lastEffort = com.pocketagent.app.llm.Effort.of(chat0.effort)   // v1.3: new chats start at the last-used effort
             status.update { it + (chatId to "context") }
             val general = isGeneral(chat0.projectName)
             var extra = if (general) "" else resolveMentions(chat0.projectName, text)
@@ -502,7 +503,7 @@ class AgentManager(
     suspend fun enqueueBackground(project: String, prompt: String, mode: String = "agent"): Long {
         val p = secure.providers.value.firstOrNull()
         val id = dao.insertChat(ChatEntity(projectName = project, title = "⏱ " + prompt.lineSequence().first().take(46), providerId = p?.id, model = p?.model,
-            mode = mode, background = true, taskState = "queued"))
+            mode = mode, background = true, taskState = "queued", effort = settings.lastEffort.key))
         val extra = resolveMentions(project, prompt).ifBlank { null }
         dao.insertMessage(MessageEntity(chatId = id, role = "user", content = prompt, extraContext = extra))
         AgentService.ensureStarted(context)
@@ -664,7 +665,7 @@ class AgentManager(
     suspend fun fixWithAgent(project: String, list: List<com.pocketagent.app.util.Diagnostic>, extra: String? = null, fa: Boolean = false): Long {
         val p = secure.provider(settings.state.value.chatProvider.ifBlank { null }) ?: secure.providers.value.firstOrNull()
         val id = dao.insertChat(ChatEntity(projectName = project, title = if (fa) "🩺 رفع خطاها" else "🩺 Fix problems", providerId = p?.id,
-            model = settings.state.value.chatModel.ifBlank { null } ?: p?.model, mode = "agent"))
+            model = settings.state.value.chatModel.ifBlank { null } ?: p?.model, mode = "agent", effort = settings.lastEffort.key))
         val prompt = buildString {
             append(if (fa) "این خطاها را در پروژه برطرف کن:\n\n" else "Fix these problems in the project:\n\n")
             list.take(60).forEach { d -> append("- ${d.path}:${d.line}${d.column?.let { ":$it" } ?: ""} [${d.severity.name.lowercase()}] ${d.message}\n") }
@@ -925,7 +926,7 @@ class AgentManager(
             if (lastReal?.role == "assistant" && lastReal.toolCallsJson.isNullOrBlank() && lastReal.content.isNotBlank()) return
             finishInterruptedCalls(io, chat, mode)
         }
-        val first = if (resumeStep != null) TaskResume.nextStep(resumeStep, settings.state.value.maxSteps) else 1
+        val first = if (resumeStep != null) TaskResume.nextStep(resumeStep, com.pocketagent.app.llm.Effort.stepBudget(settings.state.value.maxSteps, com.pocketagent.app.llm.Effort.of(chat.effort), false)) else 1
         loop(io, chatId, null, mode, first)
     }
 
@@ -978,7 +979,9 @@ class AgentManager(
     /** The agent loop. [subParent] != null → this is a sub-agent (no compaction, no further spawning). */
     private suspend fun loop(io: LoopIo, chatId: Long, subParent: ChatIo?, mode: AgentMode, firstStep: Int = 1): String {
         val isSub = subParent != null
-        val maxSteps = settings.state.value.maxSteps.coerceIn(1, 200).let { if (isSub) minOf(it, 30) else it }
+        // v1.3: Extra / Max effort allow a few more steps (Effort.stepBudget)
+        val runEffort = com.pocketagent.app.llm.Effort.of(dao.chat(chatId)?.effort)
+        val maxSteps = com.pocketagent.app.llm.Effort.stepBudget(settings.state.value.maxSteps, runEffort, isSub)
         var lastText = ""
         var nudged = false
         for (step in firstStep.coerceAtMost(maxSteps)..maxSteps) {
@@ -1056,7 +1059,8 @@ class AgentManager(
                 val c = client; val m = model
                 return com.pocketagent.app.util.NetRetry.run(hooks) {
                     io.beginStream()
-                    try { c.complete(LlmRequest(m, sys, history, tools)) { io.onDelta(it) } } finally { io.endStream() }
+                    // v1.3: the chat's effort (sub-agents run at their parent chat's effort); unsupported models send nothing
+                    try { c.complete(LlmRequest(m, sys, history, tools, effort = com.pocketagent.app.llm.Effort.of(chat0.effort))) { io.onDelta(it) } } finally { io.endStream() }
                 }.also { r -> recordUsage(chatId, m, r) }
             } catch (e: LlmException) {
                 val st = settings.state.value
@@ -1146,7 +1150,7 @@ class AgentManager(
         if (r.ok) return null to "✓ diagnostics passed"
         if (r.error != null && r.exitCode == null) return null to r.render()
         val p = secure.providers.value.firstOrNull()
-        val id = dao.insertChat(ChatEntity(projectName = project, title = "🩺 Fix errors", providerId = p?.id, model = p?.model, mode = "agent"))
+        val id = dao.insertChat(ChatEntity(projectName = project, title = "🩺 Fix errors", providerId = p?.id, model = p?.model, mode = "agent", effort = settings.lastEffort.key))
         val prompt = "The diagnostics command `$cmd` fails (exit ${r.exitCode}). Fix the errors.\n\n```\n${(r.stdout + "\n" + r.stderr).trim().takeLast(12_000)}\n```\n\n" +
             "After fixing, call run_diagnostics again and repeat until it passes (at most 5 rounds). Then summarize the fixes."
         send(id, prompt)

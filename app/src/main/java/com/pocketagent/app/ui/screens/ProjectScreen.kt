@@ -89,7 +89,7 @@ fun ProjectScreen(nav: NavController, name: String, initialTab: Int = 0) {
 suspend fun newChat(project: String, mode: String = "agent", prompt: String? = null): Long {
     val app = PocketAgentApp.instance
     val p = app.secure.providers.value.firstOrNull()
-    val id = app.db.chatDao().insertChat(ChatEntity(projectName = project, title = "", providerId = p?.id, model = p?.model, mode = mode))
+    val id = app.db.chatDao().insertChat(ChatEntity(projectName = project, title = "", providerId = p?.id, model = p?.model, mode = mode, effort = app.settings.lastEffort.key))
     if (prompt != null) app.agent.send(id, prompt)
     return id
 }

@@ -28,6 +28,8 @@ import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
@@ -264,6 +266,7 @@ fun ChatScreen(nav: NavController, chatId: Long) {
                 preparing = atts.preparing, attachments = atts, voice = voice,
                 providerLabel = provider?.name ?: stringResource(R.string.no_provider), providerBrand = brandIcon(provider?.type), model = c?.model ?: "",
                 mode = c?.mode ?: "agent", onModel = { showModelPicker = true },
+                effort = c?.let { ch -> provider?.let { pr -> com.pocketagent.app.llm.Effort.of(ch.effort).takeIf { com.pocketagent.app.llm.EffortMap.levels(pr, ch.model?.ifBlank { null } ?: pr.model).isNotEmpty() } } },
                 onMode = { m -> c?.let { scope.launch { dao.updateChat(it.copy(mode = m)) } } },
                 onMention = { val t = input.text + (if (input.text.isEmpty() || input.text.endsWith(" ")) "@" else " @"); input = TextFieldValue(t, TextRange(t.length)) },
                 onStop = { app.agent.stop(chatId) },
@@ -280,9 +283,11 @@ fun ChatScreen(nav: NavController, chatId: Long) {
         }
     }
 
-    if (showModelPicker && c != null) ModelPickerDialog(c.providerId, c.model ?: "", onDismiss = { showModelPicker = false }) { pid, model ->
+    if (showModelPicker && c != null) ModelPickerDialog(c.providerId, c.model ?: "", onDismiss = { showModelPicker = false },
+        currentEffort = com.pocketagent.app.llm.Effort.of(c.effort),
+        onPickEffort = { e -> app.settings.lastEffort = e; scope.launch { dao.setEffort(chatId, e.key) } }) { pid, model ->
         showModelPicker = false
-        scope.launch { dao.updateChat(c.copy(providerId = pid, model = model)) }
+        scope.launch { dao.chat(chatId)?.let { dao.updateChat(it.copy(providerId = pid, model = model)) } }
     }
     if (renaming && c != null) TextInputDialog(stringResource(R.string.rename_chat), stringResource(R.string.name), c.title, stringResource(R.string.save),
         onConfirm = { t -> renaming = false; scope.launch { dao.rename(chatId, t) } }, onDismiss = { renaming = false })
@@ -506,6 +511,7 @@ private fun Composer(
     providerLabel: String, providerBrand: Int?, model: String, mode: String,
     onModel: () -> Unit, onMode: (String) -> Unit, onMention: () -> Unit,
     onStop: () -> Unit, onSend: () -> Unit, placeholder: String? = null,
+    effort: com.pocketagent.app.llm.Effort? = null,
 ) {
     val g = LocalGlass.current
     var attachMenu by remember { mutableStateOf(false) }
@@ -528,6 +534,11 @@ private fun Composer(
             }
             Spacer(Modifier.width(6.dp))
             ModelChip(model.ifBlank { null }?.let { ModelNames.short(it) } ?: providerLabel, providerBrand, onModel, Modifier.weight(1f, fill = false))
+            // v1.3: effort chip (null = model has no effort control); hidden at Medium next to the mode chip where space is tight
+            if (effort != null && (general || effort != com.pocketagent.app.llm.Effort.MEDIUM)) {
+                Spacer(Modifier.width(6.dp))
+                EffortChip(effort, onModel)
+            }
             if (!general) {
                 Spacer(Modifier.width(6.dp))
                 Box {
@@ -691,11 +702,14 @@ fun stripFences(s: String): String {
 }
 
 @Composable
-fun ModelPickerDialog(currentProvider: String?, currentModel: String, onDismiss: () -> Unit, onPick: (String, String) -> Unit) {
+fun ModelPickerDialog(currentProvider: String?, currentModel: String, onDismiss: () -> Unit,
+                      currentEffort: com.pocketagent.app.llm.Effort? = null, onPickEffort: ((com.pocketagent.app.llm.Effort) -> Unit)? = null,
+                      onPick: (String, String) -> Unit) {
     val app = PocketAgentApp.instance
     val providers by app.secure.providers.collectAsStateWithLifecycle()
     var pid by remember { mutableStateOf(currentProvider?.ifBlank { null } ?: providers.firstOrNull()?.id) }
     var model by remember { mutableStateOf(currentModel) }
+    var effort by remember { mutableStateOf(currentEffort ?: com.pocketagent.app.llm.Effort.DEFAULT) }
     val p = providers.firstOrNull { it.id == pid }
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -718,9 +732,69 @@ fun ModelPickerDialog(currentProvider: String?, currentModel: String, onDismiss:
                             modifier = Modifier.fillMaxWidth().clickable { model = mm }.padding(vertical = 6.dp))
                     }
                 }
+                if (onPickEffort != null) {
+                    val levels = p?.let { com.pocketagent.app.llm.EffortMap.levels(it, model.trim()) } ?: emptySet()
+                    EffortSection(effort, levels) { effort = it }
+                }
             }
         },
-        confirmButton = { TextButton(enabled = pid != null && model.isNotBlank(), onClick = { onPick(pid!!, model.trim()) }) { Text(stringResource(R.string.save)) } },
+        confirmButton = { TextButton(enabled = pid != null && model.isNotBlank(), onClick = { onPickEffort?.invoke(effort); onPick(pid!!, model.trim()) }) { Text(stringResource(R.string.save)) } },
         dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } }
     )
 }
+
+/** v1.3: effort label (Low … Max). */
+@Composable
+fun effortLabel(e: com.pocketagent.app.llm.Effort): String = stringResource(when (e) {
+    com.pocketagent.app.llm.Effort.LOW -> R.string.effort_low
+    com.pocketagent.app.llm.Effort.MEDIUM -> R.string.effort_medium
+    com.pocketagent.app.llm.Effort.HIGH -> R.string.effort_high
+    com.pocketagent.app.llm.Effort.EXTRA -> R.string.effort_extra
+    com.pocketagent.app.llm.Effort.MAX -> R.string.effort_max
+})
+
+/** v1.3: "Effort" section of the model picker (like claude.ai): Low / Medium (Recommended) / High / Extra / Max (5× or more usage). */
+@Composable
+fun EffortSection(selected: com.pocketagent.app.llm.Effort, enabled: Set<com.pocketagent.app.llm.Effort>, onSelect: (com.pocketagent.app.llm.Effort) -> Unit) {
+    Spacer(Modifier.height(12.dp))
+    HorizontalDivider()
+    Spacer(Modifier.height(10.dp))
+    Text(stringResource(R.string.effort_title), style = MaterialTheme.typography.labelLarge)
+    if (enabled.isEmpty()) Text(stringResource(R.string.effort_unsupported), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(top = 2.dp))
+    Spacer(Modifier.height(4.dp))
+    com.pocketagent.app.llm.Effort.values().forEach { e ->
+        val on = e in enabled
+        val alpha = if (on) 1f else 0.38f
+        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable(enabled = on) { onSelect(e) }.padding(horizontal = 4.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Text(effortLabel(e), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface.copy(alpha = alpha))
+            if (e == com.pocketagent.app.llm.Effort.MEDIUM) EffortBadge(stringResource(R.string.effort_recommended), MaterialTheme.colorScheme.primary, alpha)
+            if (e == com.pocketagent.app.llm.Effort.MAX) EffortBadge(stringResource(R.string.effort_max_usage), Color(0xFFF5A524), alpha)
+            Spacer(Modifier.weight(1f))
+            if (e == selected) Icon(Icons.Default.Check, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary.copy(alpha = alpha))
+        }
+    }
+}
+
+@Composable
+private fun EffortBadge(text: String, color: Color, alpha: Float) {
+    Spacer(Modifier.width(8.dp))
+    Text(text, style = MaterialTheme.typography.labelSmall, color = color.copy(alpha = alpha), maxLines = 1,
+        modifier = Modifier.clip(RoundedCornerShape(6.dp)).background(color.copy(alpha = 0.14f * alpha)).padding(horizontal = 6.dp, vertical = 2.dp))
+}
+
+/** v1.3: small effort chip next to the model chip in the composer; opens the model picker. */
+@Composable
+fun EffortChip(e: com.pocketagent.app.llm.Effort, onClick: () -> Unit) {
+    val g = LocalGlass.current
+    val amber = e == com.pocketagent.app.llm.Effort.MAX
+    val desc = stringResource(R.string.effort_title) + ": " + effortLabel(e)
+    Row(Modifier.clip(CircleShape).background(if (amber) Color(0x29F5A524) else g.cardStrong).clickable(onClick = onClick)
+        .semanticsDesc(desc).padding(horizontal = 9.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(effortLabel(e), style = MaterialTheme.typography.labelMedium, maxLines = 1,
+            color = if (amber) Color(0xFFF5A524) else MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+private fun Modifier.semanticsDesc(d: String) = this.semantics { contentDescription = d }

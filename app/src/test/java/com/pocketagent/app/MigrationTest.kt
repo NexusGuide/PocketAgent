@@ -86,4 +86,22 @@ class MigrationTest {
         assertEquals(describe(create(4)), describe(db))
         assertEquals(4, Json.parseToJsonElement(File(schemaDir, "4.json").readText()).jsonObject["database"]!!.jsonObject["version"]!!.jsonPrimitive.int)
     }
+
+    @Test fun migration4to5MatchesSchema5AndKeepsChats() {
+        assertTrue("exported schema 5.json missing in $schemaDir", File(schemaDir, "5.json").exists())
+        val old = create(4)
+        old.createStatement().use { it.execute("INSERT INTO chats (projectName, title, mode, inputTokens, outputTokens, createdAt, updatedAt, pinned) VALUES ('demo', 'سلام', 'agent', 0, 0, 1, 2, 1)") }
+        old.createStatement().use { st -> AppDatabase.MIGRATION_4_5_SQL.forEach { st.execute(it) } }
+        assertEquals(describe(create(5)), describe(old))
+        old.createStatement().use { st -> st.executeQuery("SELECT title, pinned, effort FROM chats").use { rs ->
+            assertTrue(rs.next()); assertEquals("سلام", rs.getString(1)); assertEquals(1, rs.getInt(2)); assertEquals("medium", rs.getString(3))
+        } }
+    }
+
+    @Test fun fullChain2to5() {
+        val db = create(2)
+        db.createStatement().use { st -> (AppDatabase.MIGRATION_2_3_SQL + AppDatabase.MIGRATION_3_4_SQL + AppDatabase.MIGRATION_4_5_SQL).forEach { st.execute(it) } }
+        assertEquals(describe(create(5)), describe(db))
+        assertEquals(5, Json.parseToJsonElement(File(schemaDir, "5.json").readText()).jsonObject["database"]!!.jsonObject["version"]!!.jsonPrimitive.int)
+    }
 }

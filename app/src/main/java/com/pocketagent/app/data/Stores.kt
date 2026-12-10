@@ -179,6 +179,17 @@ class SettingsStore(context: Context) {
         get() = prefs.getBoolean("notifAsked", false)
         set(v) { prefs.edit().putBoolean("notifAsked", v).apply() }
 
+    /** v1.3: effort of the most recently chosen / used chat; new chats start with it. */
+    var lastEffort: com.pocketagent.app.llm.Effort
+        get() = com.pocketagent.app.llm.Effort.of(prefs.getString("lastEffort", null))
+        set(v) { prefs.edit().putString("lastEffort", v.key).apply() }
+
+    init {
+        // v1.3: models whose API rejected the effort parameter (see EffortMemory)
+        com.pocketagent.app.llm.EffortMemory.load(prefs.getStringSet("effortUnsupported", emptySet())?.toSet() ?: emptySet())
+        com.pocketagent.app.llm.EffortMemory.persist = { set -> prefs.edit().putStringSet("effortUnsupported", set).apply() }
+    }
+
     var firstRunDone: Boolean
         get() = prefs.getBoolean("firstRunDone", false)
         set(v) { prefs.edit().putBoolean("firstRunDone", v).apply() }
