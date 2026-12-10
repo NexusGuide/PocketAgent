@@ -42,8 +42,13 @@
     <string name="approval">تأیید</string>
     <string name="ask_anything">هر چیزی بپرسید…</string>
     <string name="attach">پیوست</string>
+    <string name="attach_camera">دوربین</string>
+    <string name="attach_failed">پیوست آماده نشد: %1$s</string>
     <string name="attach_file">فایل</string>
     <string name="attach_image">تصویر</string>
+    <string name="attach_photo">عکس</string>
+    <string name="attach_preparing">در حال آماده‌سازی پیوست‌ها…</string>
+    <string name="attach_remove">حذف پیوست</string>
     <string name="auth_header">هدر احراز هویت</string>
     <string name="auth_value">مقدار (مثلاً Bearer …)</string>
     <string name="auto_approve">تأیید خودکار ویرایش‌ها</string>
@@ -70,6 +75,8 @@
     <string name="builtin_title">لینوکس داخلی</string>
     <string name="builtin_unavailable">برای معماری %1$s در دسترس نیست</string>
     <string name="call_tool">فراخوانی ابزار</string>
+    <string name="camera_denied">اجازه دوربین داده نشد. می‌توانید آن را از تنظیمات اندروید فعال کنید.</string>
+    <string name="camera_unavailable">برنامه دوربینی پیدا نشد.</string>
     <string name="cancel">انصراف</string>
     <string name="changes">تغییرات</string>
     <string name="clear">پاک کردن</string>
@@ -168,6 +175,7 @@
     <string name="export_zip">خروجی ZIP</string>
     <string name="fetch">Fetch</string>
     <string name="fetch_models">دریافت مدل‌ها</string>
+    <string name="file_missing">این فایل دیگر موجود نیست.</string>
     <string name="file_too_large">فایل برای ویرایشگر خیلی بزرگ است.</string>
     <string name="filter_models">جستجوی مدل</string>
     <string name="find">جستجو</string>
@@ -283,6 +291,7 @@
     <string name="new_project">پروژه جدید</string>
     <string name="new_skill">مهارت جدید</string>
     <string name="next">بعدی</string>
+    <string name="no_app_to_open">برنامه‌ای برای باز کردن این فایل نیست؛ اشتراک‌گذاری باز شد.</string>
     <string name="no_changes">تغییری نیست.</string>
     <string name="no_chats">هنوز گفتگویی نیست.</string>
     <string name="no_chats_yet">هنوز گفتگویی ندارید</string>
@@ -495,8 +504,17 @@
     <string name="unsaved_changes">تغییرات ذخیره نشده‌اند. ذخیره شود؟</string>
     <string name="value">مقدار</string>
     <string name="version">نسخه</string>
+    <string name="voice_denied">برای ورودی صوتی اجازه میکروفون لازم است.</string>
+    <string name="voice_error">خطای ورودی صوتی (%1$d)</string>
     <string name="voice_input">ورودی صوتی</string>
-    <string name="voice_soon">ورودی صوتی به‌زودی اضافه می‌شود</string>
+    <string name="voice_lang_auto">مثل زبان برنامه</string>
+    <string name="voice_lang_unsupported">این زبان در سرویس تشخیص گفتار گوشی پشتیبانی نمی‌شود.</string>
+    <string name="voice_language">زبان ورودی صوتی</string>
+    <string name="voice_listening">در حال شنیدن… برای توقف بزنید</string>
+    <string name="voice_network">ورودی صوتی به اینترنت نیاز دارد.</string>
+    <string name="voice_no_match">چیزی شنیده نشد. دوباره امتحان کنید.</string>
+    <string name="voice_stop">توقف ضبط صدا</string>
+    <string name="voice_unavailable">سرویس تشخیص گفتار روی این گوشی نصب نیست. «Speech Services by Google» را نصب یا فعال کنید.</string>
     <string name="waiting_for_termux">در انتظار Termux…</string>
     <string name="welcome_body">برای شروع، کلید API یکی از ارائه‌دهنده‌ها (OpenAI، Anthropic، Gemini، OpenRouter، DeepSeek، Groq یا سرور سازگار با OpenAI مثل Ollama) را اضافه کنید.</string>
     <string name="welcome_title">به پاکت ایجنت خوش آمدید 👋</string>

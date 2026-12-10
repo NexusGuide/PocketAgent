@@ -13,6 +13,7 @@ import com.pocketagent.app.mcp.McpManager
 import com.pocketagent.app.mcp.McpRoute
 import com.pocketagent.app.service.AgentService
 import com.pocketagent.app.termux.TermuxRunner
+import com.pocketagent.app.util.AttachmentMath
 import com.pocketagent.app.util.Mentions
 import com.pocketagent.app.workspace.ProjectRepo
 import kotlinx.coroutines.*
@@ -259,30 +260,61 @@ class AgentManager(
 
     // ------------------------------------------------------------------ attachments
 
-    /** Copies a picked file into app storage; images are downscaled to ≤1568 px JPEG. */
-    suspend fun importAttachment(uri: Uri): Attachment = withContext(Dispatchers.IO) {
+    /**
+     * Copies a picked/captured file into app storage, reporting progress 0..1 to [onProgress].
+     * Images are EXIF-rotated and downscaled to ≤ [AttachmentMath.MODEL_MAX_DIM] px JPEG (what is later sent to the model).
+     * Cancellable: the copy loop checks for cancellation and removes the partial file.
+     */
+    suspend fun importAttachment(uri: Uri, displayName: String? = null, onProgress: (Float) -> Unit = {}): Attachment = withContext(Dispatchers.IO) {
         val cr = context.contentResolver
-        var name = "file"
-        cr.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c -> if (c.moveToFirst()) name = c.getString(0) ?: name }
-        val mime = cr.getType(uri) ?: "application/octet-stream"
+        var name = displayName ?: "file"
+        var total = -1L
+        runCatching {
+            cr.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    if (displayName == null) name = c.getString(0) ?: name
+                    if (!c.isNull(1)) total = c.getLong(1)
+                }
+            }
+        }
+        val mime = cr.getType(uri) ?: android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase()) ?: "application/octet-stream"
         val dir = File(context.filesDir, "attachments").apply { mkdirs() }
-        if (mime.startsWith("image/")) {
-            val bytes = cr.openInputStream(uri)!!.use { it.readBytes() }
-            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
-            var sample = 1
-            while (maxOf(opts.outWidth, opts.outHeight) / sample > 3000) sample *= 2
-            val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+        /** Streams the uri into [out], reporting progress scaled into [0, span]. */
+        fun copyTo(out: java.io.OutputStream, span: Float) {
+            val inp = cr.openInputStream(uri) ?: throw java.io.IOException("Cannot open $name")
+            inp.use {
+                val buf = ByteArray(64 * 1024); var done = 0L
+                while (true) {
+                    ensureActive()
+                    val n = it.read(buf); if (n < 0) break
+                    out.write(buf, 0, n); done += n
+                    if (total > 0) onProgress(span * (done.toFloat() / total).coerceAtMost(1f))
+                }
+            }
+        }
+        if (AttachmentMath.isImage(mime) && !mime.contains("svg")) {
+            val bytes = java.io.ByteArrayOutputStream(if (total > 0) minOf(total, 32L shl 20).toInt() else 1 shl 16).also { copyTo(it, 0.5f) }.toByteArray()
+            onProgress(0.55f)
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            val sample = AttachmentMath.sampleSize(bounds.outWidth, bounds.outHeight)
+            val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
                 ?: throw IllegalArgumentException("Cannot decode image")
-            val scale = minOf(1f, 1568f / maxOf(bmp.width, bmp.height))
-            val scaled = if (scale < 1f) Bitmap.createScaledBitmap(bmp, (bmp.width * scale).toInt(), (bmp.height * scale).toInt(), true) else bmp
+            ensureActive(); onProgress(0.75f)
+            val rotation = runCatching { AttachmentMath.exifRotation(android.media.ExifInterface(java.io.ByteArrayInputStream(bytes))
+                .getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, android.media.ExifInterface.ORIENTATION_NORMAL)) }.getOrDefault(0)
+            val (tw, th) = AttachmentMath.targetSize(decoded.width, decoded.height)
+            var bmp = if (tw != decoded.width || th != decoded.height) Bitmap.createScaledBitmap(decoded, tw, th, true) else decoded
+            if (rotation != 0) bmp = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, android.graphics.Matrix().apply { postRotate(rotation.toFloat()) }, true)
+            onProgress(0.9f)
             val f = File(dir, UUID.randomUUID().toString() + ".jpg")
-            f.outputStream().use { scaled.compress(Bitmap.CompressFormat.JPEG, 85, it) }
-            Attachment(name, "image/jpeg", f.path)
+            try { f.outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 85, it) }; ensureActive() } catch (e: Exception) { f.delete(); throw e }
+            val outName = if (name.contains('.')) name.substringBeforeLast('.') + ".jpg" else "$name.jpg"
+            Attachment(outName, "image/jpeg", f.path, size = f.length(), width = bmp.width, height = bmp.height)
         } else {
-            val f = File(dir, UUID.randomUUID().toString() + "_" + name.replace(Regex("[^A-Za-z0-9._-]"), "_"))
-            cr.openInputStream(uri)!!.use { inp -> f.outputStream().use { inp.copyTo(it) } }
-            Attachment(name, mime, f.path)
+            val f = File(dir, UUID.randomUUID().toString() + "_" + name.replace(Regex("[^A-Za-z0-9._-]"), "_").takeLast(80))
+            try { f.outputStream().use { copyTo(it, 1f) } } catch (e: Throwable) { f.delete(); throw e }
+            Attachment(name, mime, f.path, size = f.length())
         }
     }
 
@@ -333,15 +365,17 @@ class AgentManager(
             var extra = if (general) "" else resolveMentions(chat0.projectName, text)
             if (selection != null && "@selection" !in text) extra = "<selection>\n$selection\n</selection>\n$extra"
             attachments.filterNot { it.mime.startsWith("image/") }.forEach { a ->
-                val t = runCatching { File(a.path).readText() }.getOrNull()
-                if (t != null && !t.take(4000).contains('\u0000')) extra += "\n<attached_file name=\"${a.name}\">\n${t.take(60_000)}\n</attached_file>\n"
+                // read at most 64 KB (attachments can be large binaries); binary files are not inlined
+                val head = runCatching { File(a.path).inputStream().use { inp -> inp.readNBytesCompat(64 * 1024) } }.getOrNull()
+                val t = head?.takeIf { b -> b.take(4000).none { it == 0.toByte() } }?.toString(Charsets.UTF_8)
+                if (t != null) extra += "\n<attached_file name=\"${a.name}\">\n${t.take(60_000)}\n</attached_file>\n"
             }
             val msgId = dao.insertMessage(MessageEntity(chatId = chatId, role = "user", content = text, extraContext = extra.trim().ifBlank { null },
                 attachmentsJson = if (attachments.isEmpty()) null else AppJson.encodeToString(attSer, attachments)))
             if (selection != null) pendingSelection.update { it - chat0.projectName }
             if (!general) makeCheckpoint(chat0.projectName, chatId, msgId)
             dao.chat(chatId)?.let { c ->
-                val title = if (c.title.isBlank() || c.title == NEW_CHAT) text.lineSequence().first().take(48) else c.title
+                val title = if (c.title.isBlank() || c.title == NEW_CHAT) text.lineSequence().first().take(48).ifBlank { attachments.firstOrNull()?.name?.take(48) ?: c.title } else c.title
                 dao.updateChat(c.copy(title = title, updatedAt = System.currentTimeMillis()))
             }
             runMain(chatId)
@@ -362,8 +396,8 @@ class AgentManager(
     fun editAndResend(messageId: Long, text: String) {
         scope.launch {
             val m = dao.message(messageId) ?: return@launch
-            if (m.role != "user" || isRunning(m.chatId) || text.isBlank()) return@launch
             val atts = m.attachmentsJson?.let { runCatching { AppJson.decodeFromString(attSer, it) }.getOrNull() } ?: emptyList()
+            if (m.role != "user" || isRunning(m.chatId) || (text.isBlank() && atts.isEmpty())) return@launch
             dao.deleteMessagesAfter(m.chatId, messageId - 1)
             send(m.chatId, text.trim(), atts)
         }
@@ -782,4 +816,11 @@ class AgentManager(
         const val GENERAL = ":chat"
         fun isGeneral(project: String) = project == GENERAL
     }
+}
+
+/** InputStream.readNBytes is API 33+; reads up to [n] bytes. */
+internal fun java.io.InputStream.readNBytesCompat(n: Int): ByteArray {
+    val buf = ByteArray(n); var off = 0
+    while (off < n) { val r = read(buf, off, n - off); if (r < 0) break; off += r }
+    return buf.copyOf(off)
 }

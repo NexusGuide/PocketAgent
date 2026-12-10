@@ -43,6 +43,12 @@ ICONS = {
  "ic_line_file": ["M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z", "M14 2v4a2 2 0 0 0 2 2h4"],
  "ic_line_at": ["M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0z", "M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8"],
  "ic_line_key": ["M2.59 18.41A2 2 0 0 0 2 19.83V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h0.17a2 2 0 0 0 1.42-0.59l0.81-0.81a6.5 6.5 0 1 0-4.24-4.24z", "M17 7.5a0.5 0.5 0 1 1-1 0 0.5 0.5 0 1 1 1 0z"],
+ "ic_line_camera": ["M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z", "M15 13a3 3 0 1 1-6 0 3 3 0 1 1 6 0z"],
+ "ic_line_file_text": ["M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z", "M14 2v4a2 2 0 0 0 2 2h4", "M10 9H8", "M16 13H8", "M16 17H8"],
+ "ic_line_file_code": ["M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z", "M14 2v4a2 2 0 0 0 2 2h4", "M10 12.5L8 15l2 2.5", "M14 12.5l2 2.5-2 2.5"],
+ "ic_line_file_archive": ["M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z", "M14 2v4a2 2 0 0 0 2 2h4", "M10 6h1", "M10 10h1", "M10 14h1", "M9 18h3"],
+ "ic_line_file_media": ["M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z", "M14 2v4a2 2 0 0 0 2 2h4", "M10 11v6l5-3z"],
+ "ic_line_stop": ["M7 5h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z"],
 }
 # icons whose geometry is directional and should mirror in RTL
 MIRROR = {"ic_line_folder_move", "ic_line_regenerate"}

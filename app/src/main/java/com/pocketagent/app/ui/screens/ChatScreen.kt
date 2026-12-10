@@ -10,11 +10,7 @@ import androidx.compose.foundation.border
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Brush
-import android.graphics.BitmapFactory
 import android.widget.Toast
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -34,8 +30,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextRange
@@ -97,13 +91,13 @@ fun ChatScreen(nav: NavController, chatId: Long) {
     val agentStatus = statusMap[chatId]
     val subs = subMap[chatId].orEmpty()
     var input by remember { mutableStateOf(ChatDrafts.take(chatId).let { TextFieldValue(it ?: "", TextRange(it?.length ?: 0)) }) }
-    var attachments by remember { mutableStateOf(listOf<Attachment>()) }
+    val atts = rememberComposerAttachments()
+    val voice = rememberVoiceInput { t -> input = TextFieldValue(t, TextRange(t.length)) }
     var showModelPicker by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf(false) }
     var applyReq by remember { mutableStateOf<Pair<String, String?>?>(null) }
     var restoreMsg by remember { mutableStateOf<MessageEntity?>(null) }
-    var attachMenu by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
     val c = chat
     val project = c?.projectName
@@ -113,13 +107,6 @@ fun ChatScreen(nav: NavController, chatId: Long) {
     var projectDirs by remember { mutableStateOf<List<String>>(emptyList()) }
     LaunchedEffect(project) {
         if (project != null && !AgentManager.isGeneral(project)) withContext(Dispatchers.IO) { projectFiles = app.projects.listFiles(project); projectDirs = app.projects.listDirs(project) }
-    }
-
-    val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri != null) scope.launch { try { attachments = attachments + app.agent.importAttachment(uri) } catch (e: Exception) { Toast.makeText(context, e.message, Toast.LENGTH_LONG).show() } }
-    }
-    val pickFile = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri != null) scope.launch { try { attachments = attachments + app.agent.importAttachment(uri) } catch (e: Exception) { Toast.makeText(context, e.message, Toast.LENGTH_LONG).show() } }
     }
 
     val visible = remember(messages) { messages.filter { !(it.role == "assistant" && it.content.isBlank()) } }
@@ -206,14 +193,10 @@ fun ChatScreen(nav: NavController, chatId: Long) {
                     }
                 }
             }
-            // context chips
-            if (attachments.isNotEmpty() || selection != null) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (selection != null) InputChip(selected = true, onClick = { app.agent.pendingSelection.value = app.agent.pendingSelection.value - project!! },
+            // editor selection chip (attachments live inside the composer)
+            if (selection != null) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                InputChip(selected = true, onClick = { app.agent.pendingSelection.value = app.agent.pendingSelection.value - project },
                     label = { Text("✂ " + selection.lineSequence().first().take(40), fontSize = 12.sp) }, trailingIcon = { Icon(Icons.Default.Close, null, Modifier.size(14.dp)) })
-                attachments.forEach { a ->
-                    InputChip(selected = false, onClick = { attachments = attachments - a },
-                        label = { Text((if (a.mime.startsWith("image/")) "🖼 " else "📄 ") + a.name.take(24), fontSize = 12.sp) }, trailingIcon = { Icon(Icons.Default.Close, null, Modifier.size(14.dp)) })
-                }
             }
             // @-mention suggestions
             val token = Mentions.activeToken(input.text, input.selection.start)
@@ -235,16 +218,19 @@ fun ChatScreen(nav: NavController, chatId: Long) {
             }
             if (selecting) SelectionActions(enabled = selectedIds.isNotEmpty(), onCopy = { copyText(selectedText()); exitSelection() }, onShare = { shareText(selectedText()) })
             else Composer(
-                input = input, onInput = { input = it }, general = general, isRunning = isRunning, canSend = input.text.isNotBlank() && providers.isNotEmpty(),
+                input = input, onInput = { input = it }, general = general, isRunning = isRunning, canSend = atts.canSend(input.text) && providers.isNotEmpty(),
+                preparing = atts.preparing, attachments = atts, voice = voice,
                 providerLabel = provider?.name ?: stringResource(R.string.no_provider), providerBrand = brandIcon(provider?.type), model = c?.model ?: "",
                 mode = c?.mode ?: "agent", onModel = { showModelPicker = true },
                 onMode = { m -> c?.let { scope.launch { dao.updateChat(it.copy(mode = m)) } } },
-                onAttachImage = { pickImage.launch("image/*") }, onAttachFile = { pickFile.launch("*/*") },
                 onMention = { val t = input.text + (if (input.text.isEmpty() || input.text.endsWith(" ")) "@" else " @"); input = TextFieldValue(t, TextRange(t.length)) },
                 onStop = { app.agent.stop(chatId) },
                 onSend = {
                     val t = input.text.trim()
-                    if (t.isNotEmpty()) { app.agent.send(chatId, t, attachments, selection); input = TextFieldValue(""); attachments = emptyList() }
+                    if (atts.canSend(t)) {
+                        voice.cancel()
+                        app.agent.send(chatId, t, atts.takeReady(), selection); input = TextFieldValue("")
+                    }
                 },
             )
         }
@@ -359,12 +345,9 @@ private fun MessageItem(m: MessageEntity, chatRunning: Boolean, onApply: ((Strin
     when (m.role) {
         "user" -> Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
             val atts = remember(m.attachmentsJson) { m.attachmentsJson?.let { runCatching { AppJson.decodeFromString(attListSer, it) }.getOrNull() } ?: emptyList() }
-            atts.filter { it.mime.startsWith("image/") }.forEach { a ->
-                val bmp = remember(a.path) { runCatching { BitmapFactory.decodeFile(a.path, BitmapFactory.Options().apply { inSampleSize = 4 }) }.getOrNull() }
-                if (bmp != null) Image(bmp.asImageBitmap(), a.name, contentScale = ContentScale.Crop, modifier = Modifier.size(140.dp).clip(RoundedCornerShape(12.dp)).padding(bottom = 4.dp))
-            }
+            if (atts.isNotEmpty()) MessageAttachments(atts, Modifier.padding(bottom = 6.dp))
             val g = LocalGlass.current
-            Box(Modifier.widthIn(max = 320.dp).clip(RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp, bottomStart = 22.dp, bottomEnd = 6.dp))
+            if (m.content.isNotBlank()) Box(Modifier.widthIn(max = 320.dp).clip(RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp, bottomStart = 22.dp, bottomEnd = 6.dp))
                 .background(Brush.linearGradient(listOf(g.accent.primary.copy(alpha = if (g.dark) 0.38f else 0.22f), g.accent.secondary.copy(alpha = if (g.dark) 0.22f else 0.14f))))
                 .border(1.dp, g.stroke, RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp, bottomStart = 22.dp, bottomEnd = 6.dp))) {
                 SelectionContainer {
@@ -372,7 +355,6 @@ private fun MessageItem(m: MessageEntity, chatRunning: Boolean, onApply: ((Strin
                 }
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                atts.filterNot { it.mime.startsWith("image/") }.forEach { Text("📄 ${it.name}  ", fontSize = 11.sp, color = MaterialTheme.colorScheme.outline) }
                 if (!m.extraContext.isNullOrBlank()) Text("📎 " + stringResource(R.string.context_attached) + "  ", fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
                 if (m.hasCheckpoint) TextButton(onClick = onRestore, enabled = !chatRunning, contentPadding = PaddingValues(horizontal = 6.dp)) {
                     Text("⏪ " + stringResource(R.string.restore_checkpoint), fontSize = 11.sp)
@@ -463,8 +445,9 @@ private fun AssistantMark() {
 @Composable
 private fun Composer(
     input: TextFieldValue, onInput: (TextFieldValue) -> Unit, general: Boolean, isRunning: Boolean, canSend: Boolean,
+    preparing: Boolean, attachments: ComposerAttachments, voice: VoiceInput,
     providerLabel: String, providerBrand: Int?, model: String, mode: String,
-    onModel: () -> Unit, onMode: (String) -> Unit, onAttachImage: () -> Unit, onAttachFile: () -> Unit, onMention: () -> Unit,
+    onModel: () -> Unit, onMode: (String) -> Unit, onMention: () -> Unit,
     onStop: () -> Unit, onSend: () -> Unit,
 ) {
     val g = LocalGlass.current
@@ -473,19 +456,18 @@ private fun Composer(
     Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 12.dp, vertical = 8.dp)
         .clip(RoundedCornerShape(24.dp)).background(if (g.dark) Color(0xF01B1D29) else Color(0xF7FFFFFF)).border(1.dp, g.stroke, RoundedCornerShape(24.dp))
         .padding(horizontal = 8.dp, vertical = 6.dp)) {
+        ComposerAttachmentStrip(attachments)
         Box(Modifier.fillMaxWidth().heightIn(min = 40.dp, max = 200.dp).padding(horizontal = 10.dp, vertical = 8.dp)) {
-            if (input.text.isEmpty()) Text(stringResource(if (general) R.string.ask_anything else R.string.input_hint_mentions), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyLarge)
+            if (input.text.isEmpty()) Text(stringResource(if (voice.listening) R.string.voice_listening else if (general) R.string.ask_anything else R.string.input_hint_mentions),
+                color = if (voice.listening) Color(0xFFE5484D) else MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyLarge)
             androidx.compose.foundation.text.BasicTextField(input, onInput, textStyle = MaterialTheme.typography.bodyLarge.forContent(input.text).copy(color = MaterialTheme.colorScheme.onSurface, textDirection = TextDirection.Content),
                 cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary), modifier = Modifier.fillMaxWidth())
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box {
                 ComposerIcon(R.drawable.ic_line_plus, stringResource(R.string.attach), filled = true) { attachMenu = true }
-                DropdownMenu(attachMenu, { attachMenu = false }) {
-                    MenuItem(stringResource(R.string.attach_image), R.drawable.ic_line_image) { attachMenu = false; onAttachImage() }
-                    MenuItem(stringResource(R.string.attach_file), R.drawable.ic_line_file) { attachMenu = false; onAttachFile() }
-                    if (!general) MenuItem(stringResource(R.string.mention_context), R.drawable.ic_line_at) { attachMenu = false; onMention() }
-                }
+                AttachMenu(attachMenu, { attachMenu = false }, onCamera = attachments::openCamera, onPhoto = attachments::pickPhotos, onFile = attachments::pickFiles,
+                    onMention = if (general) null else onMention)
             }
             Spacer(Modifier.width(6.dp))
             ModelChip(model.ifBlank { providerLabel }, providerBrand, onModel, Modifier.weight(1f, fill = false))
@@ -505,7 +487,8 @@ private fun Composer(
                 }
             }
             Spacer(Modifier.weight(1f))
-            SendButton(enabled = canSend, running = isRunning, onStop = onStop, onSend = onSend)
+            if (!isRunning) { VoiceMicButton(voice) { input.text }; Spacer(Modifier.width(4.dp)) }
+            SendButton(enabled = canSend, running = isRunning, waiting = preparing && !isRunning, onStop = onStop, onSend = onSend)
         }
     }
 }

@@ -57,6 +57,7 @@ fun SettingsHubScreen(nav: NavController) {
     val mcp by app.secure.mcpServers.collectAsStateWithLifecycle()
     var query by remember { mutableStateOf("") }
     var langDialog by remember { mutableStateOf(false) }
+    var voiceDialog by remember { mutableStateOf(false) }
     var nameDialog by remember { mutableStateOf(false) }
     var about by remember { mutableStateOf(false) }
     val g = LocalGlass.current
@@ -64,6 +65,7 @@ fun SettingsHubScreen(nav: NavController) {
     val engine = remember(s.engine, s.termuxConnected) { app.exec.activeEngine() }
     val name = displayName()
     val langLabel = when (s.language) { "fa" -> "فارسی"; "en" -> "English"; else -> stringResource(R.string.lang_system) }
+    val voiceLabel = when (s.voiceLanguage) { "fa" -> "فارسی"; "en" -> "English"; else -> stringResource(R.string.voice_lang_auto) }
     val themeLabel = stringResource(when (s.theme) { "light" -> R.string.theme_light; "system" -> R.string.theme_system; else -> R.string.theme_dark })
     val green = Color(0xFF3DDC97); val amber = Color(0xFFFFC15E); val blue = Color(0xFF41B8FF); val pink = Color(0xFFFF8FB1); val violet = Color(0xFF8B9DFF)
 
@@ -82,6 +84,7 @@ fun SettingsHubScreen(nav: NavController) {
         )),
         HubSection(stringResource(R.string.sec_app), listOf(
             HubRow("language", stringResource(R.string.language), langLabel, R.drawable.ic_line_globe, blue) { langDialog = true },
+            HubRow("voice", stringResource(R.string.voice_language), voiceLabel, R.drawable.ic_line_mic, pink) { voiceDialog = true },
             HubRow("appearance", stringResource(R.string.appearance), themeLabel, R.drawable.ic_line_sun, g.accent.secondary) { nav.navigate("appearance") },
             HubRow("font", stringResource(R.string.font_size), "${(s.fontScale * 100).toInt()}%", R.drawable.ic_line_type, g.accent.primary) { nav.navigate("appearance") },
         )),
@@ -141,6 +144,17 @@ fun SettingsHubScreen(nav: NavController) {
             }
         }
     }, confirmButton = { TextButton(onClick = { langDialog = false }) { Text(stringResource(R.string.close)) } })
+
+    if (voiceDialog) AlertDialog(onDismissRequest = { voiceDialog = false }, title = { Text(stringResource(R.string.voice_language)) }, text = {
+        Column {
+            listOf("auto" to stringResource(R.string.voice_lang_auto), "fa" to "فارسی (fa-IR)", "en" to "English (en-US)").forEach { (k, l) ->
+                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable { app.settings.update { it.copy(voiceLanguage = k) }; voiceDialog = false }.padding(8.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    RadioButton(s.voiceLanguage == k, null); Spacer(Modifier.width(8.dp)); Text(l)
+                }
+            }
+        }
+    }, confirmButton = { TextButton(onClick = { voiceDialog = false }) { Text(stringResource(R.string.close)) } })
 
     if (about) AlertDialog(onDismissRequest = { about = false }, title = { Text(stringResource(R.string.app_name) + " " + BuildConfig.VERSION_NAME) }, text = {
         Column(Modifier.verticalScroll(rememberScrollState())) {
