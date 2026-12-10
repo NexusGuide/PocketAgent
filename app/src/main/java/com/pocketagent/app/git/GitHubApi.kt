@@ -66,6 +66,38 @@ class GitHubApi(private val token: String, private val base: String = "https://a
             val o = it.jsonObject; (o["user"]?.jsonObject?.s("login") ?: "") to (o.s("body") ?: "")
         }
 
+    // v1.2 hotfix: read a repository through the API (no clone, no HTML scraping)
+    data class RepoMeta(val fullName: String, val description: String?, val defaultBranch: String, val private: Boolean, val language: String?, val stars: Int)
+
+    suspend fun repoMeta(owner: String, repo: String): RepoMeta {
+        val o = get("/repos/$owner/$repo").jsonObject
+        return RepoMeta(o.s("full_name") ?: "$owner/$repo", o.s("description"), o.s("default_branch") ?: "main",
+            o["private"]?.jsonPrimitive?.booleanOrNull ?: false, o.s("language"), o["stargazers_count"]?.jsonPrimitive?.intOrNull ?: 0)
+    }
+
+    /** Recursive file tree (path, "blob"|"tree"); truncated by GitHub for very large repos. */
+    suspend fun tree(owner: String, repo: String, ref: String): List<Pair<String, String>> =
+        get("/repos/$owner/$repo/git/trees/${enc(ref)}?recursive=1").jsonObject["tree"]?.jsonArray?.map {
+            val o = it.jsonObject; (o.s("path") ?: "") to (o.s("type") ?: "blob")
+        } ?: emptyList()
+
+    /** A file's text, or a directory listing ("dir" to names). */
+    suspend fun contents(owner: String, repo: String, path: String, ref: String?): Pair<String, String> {
+        val e = get("/repos/$owner/$repo/contents/" + path.trim('/').split('/').joinToString("/") { enc(it) } + (ref?.let { "?ref=" + enc(it) } ?: ""))
+        if (e is JsonArray) return "dir" to e.joinToString("\n") { val o = it.jsonObject; (if (o.s("type") == "dir") "📁 " else "") + (o.s("path") ?: "") }
+        val o = e.jsonObject
+        val b64 = o.s("content") ?: return "file" to "(no content: ${o.s("type")})"
+        val bytes = java.util.Base64.getMimeDecoder().decode(b64)
+        return "file" to (if (bytes.take(4000).any { it == 0.toByte() }) "(binary file, ${bytes.size} bytes)" else String(bytes, Charsets.UTF_8))
+    }
+
+    suspend fun readme(owner: String, repo: String): String? = runCatching {
+        val o = get("/repos/$owner/$repo/readme").jsonObject
+        String(java.util.Base64.getMimeDecoder().decode(o.s("content") ?: ""), Charsets.UTF_8)
+    }.getOrNull()
+
+    private fun enc(s: String) = java.net.URLEncoder.encode(s, "UTF-8").replace("+", "%20")
+
     /** Returns the PR html url. */
     suspend fun createPr(owner: String, repo: String, title: String, body: String, head: String, base: String): String {
         val o = post("/repos/$owner/$repo/pulls", buildJsonObject {

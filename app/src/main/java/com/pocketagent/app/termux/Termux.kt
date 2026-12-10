@@ -17,6 +17,7 @@ data class CmdResult(val stdout: String, val stderr: String, val exitCode: Int?,
     fun render(max: Int = 20_000): String = buildString {
         if (error != null) appendLine("ERROR: $error")
         exitCode?.let { appendLine("exit code: $it") }
+        if (durationMs > 0) appendLine("duration: $durationMs ms")
         if (stdout.isNotEmpty()) { appendLine("--- stdout ---"); appendLine(stdout.takeLast(max)) }
         if (stderr.isNotEmpty()) { appendLine("--- stderr ---"); appendLine(stderr.takeLast(max / 2)) }
         if (stdout.isEmpty() && stderr.isEmpty() && error == null) appendLine("(no output)")

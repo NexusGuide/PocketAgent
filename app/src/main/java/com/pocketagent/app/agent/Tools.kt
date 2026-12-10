@@ -32,7 +32,7 @@ object ToolSpecs {
     private fun JsonObjectBuilder.bool(name: String, desc: String) = putJsonObject(name) { put("type", "boolean"); put("description", desc) }
     private fun JsonObjectBuilder.int(name: String, desc: String) = putJsonObject(name) { put("type", "integer"); put("description", desc) }
 
-    val READ_ONLY = setOf("request_connection", "list_dir", "read_file", "search_code", "fetch_url", "git_status", "git_diff", "github_list_issues", "github_read_issue",
+    val READ_ONLY = setOf("request_connection", "list_dir", "read_file", "search_code", "fetch_url", "git_status", "git_diff", "github_list_issues", "github_read_issue", "github_read_repo",
         "codebase_search", "memory_read", "load_skill", "spawn_subagent")
     val FILE_WRITE = setOf("write_file", "edit_file", "delete_file")
 
@@ -42,11 +42,11 @@ object ToolSpecs {
         ToolSpec("read_file", "Read a text file from the project. Optionally a 1-based inclusive line range.",
             schema(listOf("path")) { str("path", "File path relative to project root"); int("start_line", "First line (1-based)"); int("end_line", "Last line (inclusive)") }),
         ToolSpec("write_file", "Create or overwrite a file with the full given content. Parent folders are created.",
-            schema(listOf("path", "content")) { str("path", "File path relative to project root"); str("content", "Full new file content") }),
+            schema(listOf("path", "content", "explanation")) { str("path", "File path relative to project root"); str("content", "Full new file content"); str("explanation", "REQUIRED. One or two plain, non-technical sentences in the user's conversation language: what this does and why (shown to the user on the approval card)") }),
         ToolSpec("edit_file", "Edit a file by exact search/replace. old_string must match exactly (including whitespace) and be unique unless replace_all=true. Read the file first.",
-            schema(listOf("path", "old_string", "new_string")) { str("path", "File path"); str("old_string", "Exact text to find"); str("new_string", "Replacement text"); bool("replace_all", "Replace every occurrence") }),
+            schema(listOf("path", "old_string", "new_string")) { str("path", "File path"); str("old_string", "Exact text to find"); str("new_string", "Replacement text"); bool("replace_all", "Replace every occurrence"); str("explanation", "One plain sentence in the user's language: what this change does and why") }),
         ToolSpec("delete_file", "Delete a file (or empty folder) in the project.",
-            schema(listOf("path")) { str("path", "Path relative to project root") }),
+            schema(listOf("path", "explanation")) { str("path", "Path relative to project root"); str("explanation", "REQUIRED. One or two plain, non-technical sentences in the user's conversation language: what this does and why (shown to the user on the approval card)") }),
         ToolSpec("search_code", "Search file contents with a regex (or literal) across the project, like grep. Returns path:line: text.",
             schema(listOf("pattern")) { str("pattern", "Regular expression (Java syntax)"); str("path", "Sub-directory to search. Default '.'"); str("file_glob", "Optional filename glob like *.kt"); bool("literal", "Treat pattern as literal text"); bool("ignore_case", "Case-insensitive") }),
         ToolSpec("fetch_url", "HTTP GET a URL and return its text content (HTML is converted to plain text).",
@@ -61,9 +61,11 @@ object ToolSpecs {
         ToolSpec("git_commit", "Stage all changes and create a commit.",
             schema(listOf("message")) { str("message", "Commit message") }),
         ToolSpec("git_push", "Push the current branch (or given branch) to origin with the project's GitHub account. Always requires the user's approval.",
-            schema(listOf()) { str("branch", "Branch to push (default current)") }),
+            schema(listOf("explanation")) { str("branch", "Branch to push (default current)"); str("explanation", "REQUIRED. One or two plain, non-technical sentences in the user's conversation language: what this does and why (shown to the user on the approval card)") }),
         ToolSpec("github_list_issues", "List issues of the project's GitHub repository (origin remote).",
             schema(listOf()) { str("state", "open | closed | all (default open)") }),
+        ToolSpec("github_read_repo", "Read a GitHub repository through the GitHub API with the connected account (works for the user's private repos too). Without path: description, default branch, file tree and README. With path: that file's content or that folder's listing. Prefer this over fetch_url for github.com.",
+            schema(listOf()) { str("repo", "OWNER/NAME, or just NAME for a repo of the connected account. Default: the project's origin"); str("path", "Optional file or folder path in the repo"); str("ref", "Optional branch, tag or commit") }),
         ToolSpec("github_read_issue", "Read a GitHub issue with its comments.",
             schema(listOf("number")) { int("number", "Issue number") }),
         ToolSpec("github_create_branch", "Create a new git branch from the current HEAD and check it out.",
@@ -73,7 +75,7 @@ object ToolSpecs {
         ToolSpec("codebase_search", "Semantic/keyword search over the indexed codebase. Use natural language ('where is the login token refreshed') to find relevant code chunks before reading files.",
             schema(listOf("query")) { str("query", "What you are looking for"); int("top_k", "Number of results (default 8)") }),
         ToolSpec("run_command", "Run a shell command in the project directory on the phone (Termux bash at native speed, or the built-in Alpine Linux /bin/sh), e.g. tests, builds, linters, package installs. Returns stdout, stderr and exit code. Requires user confirmation unless auto-approved.",
-            schema(listOf("cmd")) { str("cmd", "Shell command, e.g. 'python -m pytest -q'"); str("cwd", "Working directory relative to the project root (default '.')"); int("timeout", "Timeout in seconds (default from settings)"); bool("keep_running", "For long-running processes (dev servers, watchers): return after ~15 s with the output so far and keep the process running; stop it later with stop_process(id).") }),
+            schema(listOf("cmd", "explanation", "risk")) { str("cmd", "Shell command, e.g. 'python -m pytest -q'. Keep it small and single-purpose (no long chains of unrelated commands)"); str("explanation", "REQUIRED. One or two plain, non-technical sentences in the user's conversation language: what this does and why (shown to the user on the approval card)"); str("risk", "read_only | changes_files | network | deletes (the most serious one that applies)"); str("cwd", "Working directory relative to the project root (default '.')"); int("timeout", "Timeout in seconds (default from settings)"); bool("keep_running", "For long-running processes (dev servers, watchers): return after ~15 s with the output so far and keep the process running; stop it later with stop_process(id).") }),
         ToolSpec("install_package", "Install system packages with the engine's package manager (Termux: pkg, e.g. python nodejs-lts openjdk-17 rust golang clang; built-in Alpine: apk, Termux names are mapped). Requires confirmation unless auto-approved.",
             schema(listOf("names")) { putJsonObject("names") { put("type", "array"); put("description", "Package names"); putJsonObject("items") { put("type", "string") } } }),
         ToolSpec("stop_process", "Stop a background process started with run_command keep_running=true.",
@@ -192,13 +194,41 @@ class ToolExecutor(
                     val acc = githubAccount()
                     val origin = GitService.originUrl(root) ?: return@withContext ToolOutcome("No 'origin' remote. Use git_setup with remote_url first.", true)
                     if (acc == null && GitService.parseGithub(origin) != null) return@withContext ToolOutcome(NOT_CONNECTED, true)
-                    if (!confirm("git push", "Push branch '$branch' to\n$origin" + (acc?.let { "\nas @${it.login}" } ?: "") + " ?")) return@withContext ToolOutcome("User declined the push.", true)
+                    if (!confirm("git push", com.pocketagent.app.util.ConfirmParts.withWhy(a.s("explanation")) + "Push branch '$branch' to\n$origin" + (acc?.let { "\nas @${it.login}" } ?: "") + " ?")) return@withContext ToolOutcome("User declined the push.", true)
                     ToolOutcome(GitService.push(root, acc?.token, branch))
                 }
                 "github_list_issues" -> {
                     val (api, or) = ghRepo()
                     val list = api.issues(or.first, or.second, a.s("state") ?: "open")
                     ToolOutcome(if (list.isEmpty()) "No issues." else list.joinToString("\n") { "#${it.number} [${it.state}] ${it.title} (by ${it.user})" })
+                }
+                "github_read_repo" -> {
+                    val acc = githubAccount() ?: throw IllegalStateException(NOT_CONNECTED)
+                    val api = GitHubApi(acc.token)
+                    val spec = a.s("repo")?.trim()?.removePrefix("https://github.com/")?.removeSuffix(".git")?.trim('/')
+                    val (owner, name) = when {
+                        spec.isNullOrEmpty() -> GitService.parseGithub(GitService.originUrl(root)) ?: throw IllegalStateException("No repo given and the project has no GitHub origin.")
+                        spec.contains('/') -> spec.substringBefore('/') to spec.substringAfter('/').substringBefore('/')
+                        else -> (acc.login) to spec
+                    }
+                    val path = a.s("path")?.trim()?.trim('/')?.ifEmpty { null }
+                    if (path != null) {
+                        val (kind, text) = api.contents(owner, name, path, a.s("ref"))
+                        ToolOutcome(clip((if (kind == "dir") "Folder $owner/$name/$path:\n" else "File $owner/$name/$path:\n") + text))
+                    } else {
+                        val meta = api.repoMeta(owner, name)
+                        val ref = a.s("ref") ?: meta.defaultBranch
+                        val tree = runCatching { api.tree(owner, name, ref) }.getOrDefault(emptyList())
+                        val files = tree.filter { it.second == "blob" }.map { it.first }
+                        ToolOutcome(clip(buildString {
+                            appendLine("${meta.fullName}" + (if (meta.private) " (private)" else "") + " · branch $ref" + (meta.language?.let { " · $it" } ?: "") + " · ★${meta.stars}")
+                            meta.description?.let { appendLine(it) }
+                            appendLine(); appendLine("Files (${files.size}):")
+                            files.take(400).forEach { appendLine(it) }
+                            if (files.size > 400) appendLine("… ${files.size - 400} more")
+                            api.readme(owner, name)?.let { appendLine(); appendLine("README:"); appendLine(it.take(6000)) }
+                        }))
+                    }
                 }
                 "github_read_issue" -> {
                     val (api, or) = ghRepo()
@@ -350,7 +380,7 @@ class ExtraTools(
             val rc = runCommand ?: return ToolOutcome("Command execution is unavailable.", true)
             val cwd = a.s("cwd") ?: "."
             val keep = a["keep_running"]?.let { (it as? JsonPrimitive)?.let { p -> p.booleanOrNull ?: (p.contentOrNull == "true") } ?: false } ?: false
-            if (!autoApproveCommands() && !confirm("run_command", "Run (${engineName()}, cwd: $cwd${if (keep) ", keep running" else ""})?\n\n$cmd"))
+            if (!autoApproveCommands() && !confirm("run_command", com.pocketagent.app.util.ConfirmParts.message(engineName(), cwd, keep, cmd, a.s("explanation"), a.s("risk"))))
                 ToolOutcome("User declined to run the command.", true)
             else ToolOutcome(rc(cmd, cwd, a.i("timeout"), "agent", keep))
         }

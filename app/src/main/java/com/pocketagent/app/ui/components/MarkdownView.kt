@@ -41,9 +41,11 @@ fun inlineAnnotated(src: String): AnnotatedString {
     val codeBg = MaterialTheme.colorScheme.surfaceContainerHighest
     return remember(src, linkColor, codeBg) {
         val inl = Markdown.inline(src)
+        // RTL paragraph: isolate inline code and Latin runs (FSI/PDI-style LRI…PDI) so "loadAll()" or "app.js،" don't get reordered
+        val iso = if (Bidi.isRtl(src) == true) Bidi.isolate(inl.text, inl.spans.filter { it.style == Markdown.Style.CODE && it.end > it.start }.map { it.start until it.end }) else null
         buildAnnotatedString {
-            append(inl.text)
-            inl.spans.forEach { s ->
+            append(iso?.text ?: inl.text)
+            inl.spans.map { s -> if (iso == null) s else s.copy(start = iso.start(s.start), end = iso.end(s.end)) }.forEach { s ->
                 val st = when (s.style) {
                     Markdown.Style.BOLD -> SpanStyle(fontWeight = FontWeight.Bold)
                     Markdown.Style.ITALIC -> SpanStyle(fontStyle = FontStyle.Italic)
@@ -144,18 +146,28 @@ private fun CodeCard(b: Markdown.Block.Code, onApply: ((String, String?) -> Unit
     val clip = LocalClipboardManager.current
     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
     var copied by remember { mutableStateOf(false) }
+    var wrap by remember { mutableStateOf(false) }
     LaunchedEffect(copied) { if (copied) { kotlinx.coroutines.delay(1400); copied = false } }
     val g = com.pocketagent.app.ui.theme.LocalGlass.current
+    val path = remember(b) { Markdown.codePath(b) }
+    // Apply only for real code that names its target file (never for shell, output, logs or prose)
+    val canApply = onApply != null && com.pocketagent.app.util.ApplyRules.eligible(b.lang, path)
     Ltr {
-        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(com.pocketagent.app.ui.theme.CodeColors.codeBg).border(1.dp, g.stroke, RoundedCornerShape(16.dp))) {
-            Row(Modifier.fillMaxWidth().background(g.card).padding(start = 12.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(listOfNotNull(b.lang.ifBlank { null }, Markdown.codePath(b)).joinToString(" · ").ifBlank { "code" }, fontSize = 11.sp, fontFamily = FontFamily.Monospace,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
-                TextButton(onClick = { clip.setText(AnnotatedString(b.code)); copied = true; haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress) },
-                    contentPadding = PaddingValues(horizontal = 8.dp)) { Text(if (copied) "✓ " + stringResource(R.string.copied) else stringResource(R.string.copy), fontSize = 12.sp) }
-                if (onApply != null) TextButton(onClick = { onApply(b.code, Markdown.codePath(b)) }, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("▶ " + stringResource(R.string.apply), fontSize = 12.sp) }
+        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(com.pocketagent.app.ui.theme.CodeColors.codeBg).border(1.dp, g.stroke, RoundedCornerShape(14.dp))) {
+            Row(Modifier.fillMaxWidth().background(g.card).padding(start = 12.dp, end = 2.dp).heightIn(min = 32.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(listOfNotNull(b.lang.ifBlank { null }, path).joinToString(" · ").ifBlank { "code" }, fontSize = 11.sp, fontFamily = FontFamily.Monospace,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                IconButton(onClick = { wrap = !wrap }, modifier = Modifier.size(30.dp)) {
+                    Text("↩", fontSize = 13.sp, color = if (wrap) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                IconButton(onClick = { clip.setText(AnnotatedString(b.code)); copied = true; haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress) },
+                    modifier = Modifier.size(30.dp)) {
+                    if (copied) Text("✓", fontSize = 13.sp, color = MaterialTheme.colorScheme.primary)
+                    else Icon(androidx.compose.ui.res.painterResource(R.drawable.ic_line_copy), stringResource(R.string.copy_code), Modifier.size(15.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                if (canApply) TextButton(onClick = { onApply!!(b.code, path) }, contentPadding = PaddingValues(horizontal = 8.dp), modifier = Modifier.heightIn(min = 30.dp)) { Text("▶ " + stringResource(R.string.apply), fontSize = 12.sp) }
             }
-            CodeBlock(b.code, bare = true)
+            CodeBlock(b.code, bare = true, wrap = wrap)
         }
     }
 }

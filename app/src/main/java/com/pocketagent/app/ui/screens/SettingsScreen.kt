@@ -46,9 +46,24 @@ fun AdvancedSettingsScreen(nav: NavController) {
                 }
                 Switch(s.autoApproveCommands, { v -> app.settings.update { it.copy(autoApproveCommands = v) } })
             }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(stringResource(R.string.step_details))
+                    Text(stringResource(R.string.step_details_desc), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Switch(s.stepDetails, { v -> app.settings.update { it.copy(stepDetails = v) } })
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(stringResource(R.string.show_msg_tokens))
+                    Text(stringResource(R.string.show_msg_tokens_desc), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Switch(s.showMsgTokens, { v -> app.settings.update { it.copy(showMsgTokens = v) } })
+            }
             Spacer(Modifier.height(8.dp))
             Text(stringResource(R.string.max_steps) + ": " + s.maxSteps)
-            Slider(s.maxSteps.toFloat(), { v -> app.settings.update { it.copy(maxSteps = v.roundToInt()) } }, valueRange = 5f..100f, steps = 18)
+            Text(stringResource(R.string.max_steps_desc), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Slider(s.maxSteps.toFloat(), { v -> app.settings.update { it.copy(maxSteps = (v / 5).roundToInt() * 5) } }, valueRange = 10f..200f, steps = 37)
             Text(stringResource(R.string.context_limit) + ": " + fmtTokens(s.contextTokens.toLong()))
             Text(stringResource(R.string.context_limit_desc), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Slider(s.contextTokens.toFloat(), { v -> app.settings.update { it.copy(contextTokens = (v / 4000).roundToInt() * 4000) } }, valueRange = 8000f..200000f)
@@ -118,5 +133,16 @@ private fun Section(title: String) {
 private fun RadioRow(label: String, selected: Boolean, onClick: () -> Unit) {
     Row(Modifier.fillMaxWidth().clickable(onClick = onClick), verticalAlignment = Alignment.CenterVertically) {
         RadioButton(selected, onClick); Text(label)
+    }
+}
+
+
+/** Settings → Background: battery optimization, Xiaomi Autostart, notifications. */
+@Composable
+fun BackgroundScreen(nav: NavController) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).navigationBarsPadding()) {
+        GlassHeader(stringResource(R.string.background_work), onBack = { nav.popBackStack() })
+        Column(Modifier.padding(horizontal = 16.dp)) { BackgroundSettingsContent() }
+        Spacer(Modifier.height(24.dp))
     }
 }

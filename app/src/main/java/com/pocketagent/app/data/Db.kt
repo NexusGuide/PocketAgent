@@ -131,6 +131,9 @@ interface ChatDao {
         "(SELECT chatId FROM messages WHERE role IN ('user','assistant') AND content LIKE :pattern ESCAPE '\\')) ORDER BY updatedAt DESC")
     fun searchChats(project: String, pattern: String): Flow<List<ChatEntity>>
 
+    @Query("DELETE FROM messages WHERE id = :id")
+    suspend fun deleteMessage(id: Long)
+
     @Query("DELETE FROM messages WHERE chatId = :chatId AND id > :afterId")
     suspend fun deleteMessagesAfter(chatId: Long, afterId: Long)
 

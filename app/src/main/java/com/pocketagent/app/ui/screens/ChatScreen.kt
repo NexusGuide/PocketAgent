@@ -49,6 +49,7 @@ import com.pocketagent.app.data.Attachment
 import com.pocketagent.app.data.MessageEntity
 import com.pocketagent.app.ui.components.*
 import com.pocketagent.app.util.Mentions
+import com.pocketagent.app.util.*
 import com.pocketagent.app.ui.theme.forContent
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -110,13 +111,37 @@ fun ChatScreen(nav: NavController, chatId: Long) {
     }
 
     val visible = remember(messages) { messages.filter { !(it.role == "assistant" && it.content.isBlank()) } }
-    LaunchedEffect(visible.size, streamText?.length, agentStatus, subs.size) {
-        val total = visible.size + (if (isRunning) 1 else 0)
+    val byId = remember(visible) { visible.associateBy { it.id } }
+    val segments = remember(visible) { ChatTimeline.segments(visible.map { it.toRunMsg() }) }
+    val liveCmds by app.agent.liveCommand.collectAsStateWithLifecycle()
+    val waitMap by app.agent.approvalWait.collectAsStateWithLifecycle()
+    val s by app.settings.state.collectAsStateWithLifecycle()
+    LaunchedEffect(segments.size, visible.size, streamText?.length, agentStatus, subs.size) {
+        val total = segments.size
         if (total > 0) { if (streamText != null) listState.scrollToItem(total - 1) else listState.animateScrollToItem(total - 1) }
     }
     val provider = providers.firstOrNull { it.id == c?.providerId }
 
     val general = project?.let { AgentManager.isGeneral(it) } == true
+    // Persian chat in an English UI: the composer hint follows the conversation's language
+    val faPlaceholder = remember(visible.lastOrNull { it.role == "user" }?.id, general) {
+        val lastUser = visible.lastOrNull { it.role == "user" }?.content
+        if (lastUser != null && Bidi.hasRtl(lastUser) && context.resources.configuration.locales[0]?.language != "fa") {
+            val cfg = android.content.res.Configuration(context.resources.configuration).apply { setLocale(java.util.Locale("fa")) }
+            context.createConfigurationContext(cfg).getString(if (general) R.string.ask_anything else R.string.input_hint_mentions)
+        } else null
+    }
+    // v1.2 hotfix: a Persian conversation shows its run lines, cards and buttons in Persian even when the app is in English
+    val faChat = remember(visible.lastOrNull { it.role == "user" }?.id) {
+        val lastUser = visible.lastOrNull { it.role == "user" }?.content
+        lastUser != null && Bidi.hasRtl(lastUser) && context.resources.configuration.locales[0]?.language != "fa"
+    }
+    // approvals of this chat are shown inline (not as a dialog) while it is on screen
+    val confirmReq by app.agent.confirm.collectAsStateWithLifecycle()
+    DisposableEffect(chatId) {
+        app.agent.visibleChat.value = chatId
+        onDispose { if (app.agent.visibleChat.value == chatId) app.agent.visibleChat.value = null }
+    }
     val drawer = rememberDrawerState(DrawerValue.Closed)
     val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
     // multi-select
@@ -160,6 +185,7 @@ fun ChatScreen(nav: NavController, chatId: Long) {
                     }
                 }
             }
+            PersianIf(faChat) {
             if (providers.isEmpty()) {
                 Card(Modifier.padding(8.dp).fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)) {
                     Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -170,25 +196,34 @@ fun ChatScreen(nav: NavController, chatId: Long) {
             }
             LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = listState, contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (visible.isEmpty() && !isRunning) item { if (general) EmptyState("✦", stringResource(R.string.empty_general_title), stringResource(R.string.empty_general_body)) else EmptyChatHint(c?.mode ?: "agent") }
-                items(visible, key = { it.id }) { m ->
-                    val canSelect = (m.role == "user" || m.role == "assistant") && m.content.isNotBlank()
-                    SelectableRow(selecting, canSelect, m.id in selectedIds, onToggle = { selectedIds = if (m.id in selectedIds) selectedIds - m.id else selectedIds + m.id }) {
-                        MessageItem(m, isRunning, onApply = if (general) null else { code, path -> applyReq = code to path }, onRestore = { restoreMsg = m },
-                            actions = if (selecting) null else MessageActionsSpec(
-                                onCopy = { copyText(m.content, toast = false) }, onShare = { shareText(m.content) },
-                                onRegenerate = if (m.role == "assistant" && m.id == lastAssistantId && !isRunning) ({ app.agent.regenerate(chatId) }) else null,
-                                onEdit = if (m.role == "user" && !isRunning) ({ editing = m }) else null,
-                                onSelect = { selecting = true; selectedIds = setOf(m.id) }))
+                // v1.2: each user message is followed by ONE run block (live status line → step panel, approvals, answer, changed files)
+                items(segments, key = { it.key }) { seg ->
+                    @Composable fun msgRow(m: MessageEntity) {
+                        val canSelect = (m.role == "user" || m.role == "assistant") && m.content.isNotBlank()
+                        SelectableRow(selecting, canSelect, m.id in selectedIds, onToggle = { selectedIds = if (m.id in selectedIds) selectedIds - m.id else selectedIds + m.id }) {
+                            MessageItem(m, isRunning, onApply = if (general) null else { code, path -> applyReq = code to path }, onRestore = { restoreMsg = m },
+                                showTokens = s.showMsgTokens,
+                                actions = if (selecting) null else MessageActionsSpec(
+                                    onCopy = { copyText(m.content, toast = false) }, onShare = { shareText(m.content) },
+                                    onRegenerate = if (m.role == "assistant" && m.id == lastAssistantId && !isRunning) ({ app.agent.regenerate(chatId) }) else null,
+                                    onEdit = if (m.role == "user" && !isRunning) ({ editing = m }) else null,
+                                    onSelect = { selecting = true; selectedIds = setOf(m.id) }))
+                        }
                     }
-                }
-                if (isRunning) item(key = "streaming") {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        if (subs.isNotEmpty()) SubagentsCard(subs)
-                        if (!streamText.isNullOrEmpty()) MarkdownText(streamText)
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
-                            CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
-                            Spacer(Modifier.width(8.dp))
-                            Text(statusLabel(agentStatus), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    when (seg) {
+                        is ChatTimeline.User -> byId[seg.msg.id]?.let { msgRow(it) }
+                        is ChatTimeline.Run -> {
+                            val last = seg === segments.lastOrNull()
+                            val liveNow = isRunning && last
+                            val sum = remember(seg, liveNow) { RunSummary.build(seg.user, seg.msgs, liveNow) }
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                RunBlock(seg.key, seg.user?.let { byId[it.id] }, sum, byId,
+                                    LiveRun(liveNow, agentStatus, if (liveNow) streamText else null, if (liveNow) liveCmds[chatId] else null,
+                                        if (last) waitMap[chatId]?.first ?: 0L else 0L, if (liveNow) waitMap[chatId]?.second else null), s.stepDetails,
+                                    onContinue = if (last && StepLimit.canContinue(seg.msgs, isRunning)) ({ app.agent.continueRun(chatId) }) else null,
+                                    answer = { m -> msgRow(m) })
+                                if (liveNow && subs.isNotEmpty()) SubagentsCard(subs)
+                            }
                         }
                     }
                 }
@@ -216,6 +251,12 @@ fun ChatScreen(nav: NavController, chatId: Long) {
                     }
                 }
             }
+            confirmReq?.takeIf { it.chatId == chatId }?.let { ConfirmRequestCard(it, Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) }
+            // Termux problem seen in a run (allow-external-apps / error 2…): guide card with the one-line fix
+            val termuxIssue by app.exec.termuxIssue.collectAsStateWithLifecycle()
+            if (!general && termuxIssue != null) TermuxFixCard(termuxIssue!!, Modifier.padding(horizontal = 12.dp, vertical = 4.dp), onDismiss = { app.exec.termuxIssue.value = null })
+            // first agent run: suggest letting the app keep working in the background
+            else if (!general && isRunning && !s.bgTipDismissed) BackgroundTipCard(Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
             if (selecting) SelectionActions(enabled = selectedIds.isNotEmpty(), onCopy = { copyText(selectedText()); exitSelection() }, onShare = { shareText(selectedText()) })
             else Composer(
                 input = input, onInput = { input = it }, general = general, isRunning = isRunning, canSend = atts.canSend(input.text) && providers.isNotEmpty(),
@@ -225,6 +266,7 @@ fun ChatScreen(nav: NavController, chatId: Long) {
                 onMode = { m -> c?.let { scope.launch { dao.updateChat(it.copy(mode = m)) } } },
                 onMention = { val t = input.text + (if (input.text.isEmpty() || input.text.endsWith(" ")) "@" else " @"); input = TextFieldValue(t, TextRange(t.length)) },
                 onStop = { app.agent.stop(chatId) },
+                placeholder = faPlaceholder,
                 onSend = {
                     val t = input.text.trim()
                     if (atts.canSend(t)) {
@@ -233,6 +275,7 @@ fun ChatScreen(nav: NavController, chatId: Long) {
                     }
                 },
             )
+            }
         }
     }
 
@@ -340,7 +383,7 @@ private fun EmptyChatHint(mode: String) {
 }
 
 @Composable
-private fun MessageItem(m: MessageEntity, chatRunning: Boolean, onApply: ((String, String?) -> Unit)?, onRestore: () -> Unit, actions: MessageActionsSpec? = null) {
+private fun MessageItem(m: MessageEntity, chatRunning: Boolean, onApply: ((String, String?) -> Unit)?, onRestore: () -> Unit, showTokens: Boolean = false, actions: MessageActionsSpec? = null) {
     val app = PocketAgentApp.instance
     when (m.role) {
         "user" -> Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
@@ -369,7 +412,7 @@ private fun MessageItem(m: MessageEntity, chatRunning: Boolean, onApply: ((Strin
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (actions != null) MessageActionRow(actions, user = false)
                 Spacer(Modifier.weight(1f))
-                if (m.outputTokens > 0 || m.inputTokens > 0) Ltr {
+                if (showTokens && (m.outputTokens > 0 || m.inputTokens > 0)) Ltr {
                     Text("↑${fmtTokens(m.inputTokens)} ↓${fmtTokens(m.outputTokens)}", fontSize = 10.sp, color = MaterialTheme.colorScheme.outline)
                 }
             }
@@ -448,7 +491,7 @@ private fun Composer(
     preparing: Boolean, attachments: ComposerAttachments, voice: VoiceInput,
     providerLabel: String, providerBrand: Int?, model: String, mode: String,
     onModel: () -> Unit, onMode: (String) -> Unit, onMention: () -> Unit,
-    onStop: () -> Unit, onSend: () -> Unit,
+    onStop: () -> Unit, onSend: () -> Unit, placeholder: String? = null,
 ) {
     val g = LocalGlass.current
     var attachMenu by remember { mutableStateOf(false) }
@@ -458,7 +501,7 @@ private fun Composer(
         .padding(horizontal = 8.dp, vertical = 6.dp)) {
         ComposerAttachmentStrip(attachments)
         Box(Modifier.fillMaxWidth().heightIn(min = 40.dp, max = 200.dp).padding(horizontal = 10.dp, vertical = 8.dp)) {
-            if (input.text.isEmpty()) Text(stringResource(if (voice.listening) R.string.voice_listening else if (general) R.string.ask_anything else R.string.input_hint_mentions),
+            if (input.text.isEmpty()) Text(if (voice.listening) stringResource(R.string.voice_listening) else placeholder ?: stringResource(if (general) R.string.ask_anything else R.string.input_hint_mentions),
                 color = if (voice.listening) Color(0xFFE5484D) else MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyLarge)
             androidx.compose.foundation.text.BasicTextField(input, onInput, textStyle = MaterialTheme.typography.bodyLarge.forContent(input.text).copy(color = MaterialTheme.colorScheme.onSurface, textDirection = TextDirection.Content),
                 cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary), modifier = Modifier.fillMaxWidth())
@@ -470,7 +513,7 @@ private fun Composer(
                     onMention = if (general) null else onMention)
             }
             Spacer(Modifier.width(6.dp))
-            ModelChip(model.ifBlank { providerLabel }, providerBrand, onModel, Modifier.weight(1f, fill = false))
+            ModelChip(model.ifBlank { null }?.let { ModelNames.short(it) } ?: providerLabel, providerBrand, onModel, Modifier.weight(1f, fill = false))
             if (!general) {
                 Spacer(Modifier.width(6.dp))
                 Box {

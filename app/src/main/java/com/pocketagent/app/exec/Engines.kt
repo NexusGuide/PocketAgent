@@ -42,7 +42,7 @@ data class TermuxStatus(
  * Built-in: proot (bundled as libproot.so) + Alpine minirootfs in filesDir/linux/rootfs.
  */
 class ExecManager(private val context: Context, private val settings: SettingsStore, private val projects: ProjectRepo, val termux: TermuxRunner) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + com.pocketagent.app.util.AppErrors.handler)
     val builtin = BuiltinLinux(context, projects)
 
     val runs = MutableStateFlow<List<RunInfo>>(emptyList())
@@ -50,6 +50,18 @@ class ExecManager(private val context: Context, private val settings: SettingsSt
     private val cancels = ConcurrentHashMap<String, CompletableDeferred<Unit>>()
     /** Bumped whenever any output arrives (UI observes it to refresh live output). */
     val tick = MutableStateFlow(0L)
+    /** Last recognized Termux RUN_COMMAND problem (allow-external-apps / error 2, permission…); null after a successful run. */
+    val termuxIssue = MutableStateFlow<com.pocketagent.app.termux.TermuxIssue?>(null)
+    /** Dev-tools installer (per-package progress); app-scoped so it survives leaving the screen. */
+    val installer by lazy { ToolInstaller(this, File(context.filesDir, "tool_install.json")) }
+
+    /** Records (or clears) the Termux issue a result shows. */
+    fun noteTermuxResult(r: CmdResult?) {
+        if (r == null) return
+        val issue = com.pocketagent.app.termux.TermuxIssues.detect(r.error, if (r.error != null) r.stdout.takeLast(2000) + r.stderr.takeLast(2000) else null)
+        if (issue != null) termuxIssue.value = issue
+        else if (r.error == null && r.exitCode != null) termuxIssue.value = null
+    }
 
     fun output(id: String): String = buffers[id]?.toString() ?: ""
 
@@ -92,6 +104,7 @@ class ExecManager(private val context: Context, private val settings: SettingsSt
     suspend fun testTermux(): CmdResult {
         val r = termux.run("echo ok", TermuxRunner.HOME, 15)
         val ok = r.error == null && r.stdout.trim().endsWith("ok")
+        noteTermuxResult(r)
         settings.update { it.copy(termuxConnected = ok) }
         return r
     }
@@ -148,6 +161,7 @@ class ExecManager(private val context: Context, private val settings: SettingsSt
             val r = if (t == null) job.getCompleted() else null
             val state = when { cancel.isCompleted && r?.error?.startsWith("Timed out") != true -> "cancelled"; r == null -> "failed"; r.error?.startsWith("Timed out") == true -> "timeout"; r.ok -> "done"; else -> "failed" }
             runs.update { l -> l.map { if (it.id == id) it.copy(state = state, exitCode = r?.exitCode, error = r?.error ?: t?.message) else it } }
+            if (engine == EngineKind.TERMUX && state != "cancelled") noteTermuxResult(r)
             cancels.remove(id); tick.value = tick.value + 1
         }
         if (keepRunning) {

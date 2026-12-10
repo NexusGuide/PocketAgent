@@ -69,23 +69,14 @@ class PocketAgentApp : Application() {
         agent.pump() // resume queued background tasks; mark interrupted ones
     }
 
-    /** Saves uncaught exceptions to filesDir/crash/ (viewable/shareable in Settings → About), then lets the app die. */
+    /** Saves uncaught exceptions to filesDir/crash/crash-*.txt (shown on the next launch and in Settings → About), then lets the app die. */
     private fun installCrashHandler() {
+        com.pocketagent.app.util.AppErrors.dir = crashDir
+        com.pocketagent.app.util.AppErrors.header = "Pocket Agent ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) · " +
+            "${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})"
         val prev = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { t, e ->
-            try {
-                val ts = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
-                val sw = java.io.StringWriter()
-                e.printStackTrace(java.io.PrintWriter(sw))
-                File(crashDir, "crash-$ts.txt").writeText(buildString {
-                    appendLine("Pocket Agent ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
-                    appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})")
-                    appendLine("Thread: ${t.name}")
-                    appendLine("Time: $ts"); appendLine()
-                    append(sw.toString())
-                })
-                crashDir.listFiles()?.sortedByDescending { it.name }?.drop(20)?.forEach { it.delete() }
-            } catch (_: Throwable) {}
+            try { com.pocketagent.app.util.AppErrors.log("thread ${t.name}", e, fatal = true) } catch (_: Throwable) {}
             prev?.uncaughtException(t, e)
         }
     }
