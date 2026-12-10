@@ -286,6 +286,9 @@ fun ExecutionScreen(nav: NavController) {
                 SwitchRow(stringResource(R.string.auto_approve_commands), stringResource(R.string.auto_approve_commands_desc), s.autoApproveCommands, icon = Icons.Default.CheckCircle) { v ->
                     app.settings.update { it.copy(autoApproveCommands = v) }
                 }
+                SwitchRow(stringResource(R.string.auto_approve_readonly), stringResource(R.string.auto_approve_readonly_desc), s.autoApproveReadOnly, icon = Icons.Default.CheckCircle) { v ->
+                    app.settings.update { it.copy(autoApproveReadOnly = v) }
+                }
                 GroupDivider()
                 Column(Modifier.padding(16.dp)) {
                     Text(stringResource(R.string.command_timeout) + ": ${s.commandTimeout}s", style = MaterialTheme.typography.titleSmall)

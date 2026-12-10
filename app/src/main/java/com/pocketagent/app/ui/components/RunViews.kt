@@ -62,7 +62,9 @@ fun MessageEntity.toRunMsg(): RunMsg {
 }
 
 /** Everything the run block needs from the agent for the live (last) run. */
-class LiveRun(val running: Boolean, val status: String?, val streamText: String?, val command: LiveCmd?)
+class LiveRun(val running: Boolean, val status: String?, val streamText: String?, val command: LiveCmd?,
+              /** v1.2 hotfix: time spent waiting for the user's approval (the timer does not count it) */
+              val waitMs: Long = 0, val waitingSince: Long? = null)
 
 /**
  * One agent run under its user message: a single live status line (tap → step panel), compact approval cards,
@@ -113,7 +115,8 @@ private fun RunStatusLine(run: RunSummary, live: LiveRun, lang: UiLang, expanded
     val cs = MaterialTheme.colorScheme
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     if (live.running) LaunchedEffect(Unit) { while (true) { now = System.currentTimeMillis(); delay(1000) } }
-    val dur = StepLabels.elapsed(run.durationMs(now), lang)
+    val waited = live.waitMs + (live.waitingSince?.let { now - it } ?: 0L)
+    val dur = StepLabels.elapsed((run.durationMs(now) - waited).coerceAtLeast(0), lang)
     val steps = StepLabels.steps(run.toolSteps, lang)
     val (text, color) = when (run.state) {
         RunSummary.State.RUNNING, RunSummary.State.AWAITING -> StepLabels.action(if (run.state == RunSummary.State.AWAITING) "awaiting_approval" else live.status, lang) to cs.onSurface
@@ -346,6 +349,9 @@ fun ApprovalCard(pending: List<MessageEntity>) {
                     Spacer(Modifier.weight(1f))
                     Ltr { Text("+$a −$r", fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = cs.onSurfaceVariant) }
                 }
+                // v1.2 hotfix: the agent's plain-language reason for this change
+                val why = remember(m.toolArgs) { com.pocketagent.app.util.ToolArgs.explanation(m.toolArgs) }
+                if (why != null) Text(why, style = MaterialTheme.typography.bodySmall.copy(textDirection = androidx.compose.ui.text.style.TextDirection.Content))
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     PillButton(stringResource(R.string.preview), { preview = m }, small = true)
                     PillButton("✓ " + stringResource(R.string.accept), { app.agent.decideChange(m.id, true) }, style = PillStyle.PRIMARY, small = true)

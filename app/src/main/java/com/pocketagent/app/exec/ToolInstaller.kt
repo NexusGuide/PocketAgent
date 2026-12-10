@@ -12,7 +12,7 @@ import java.io.File
  * Packages are installed one by one, each with its own percentage and tick.
  */
 class ToolInstaller(private val exec: ExecManager, private val stateFile: File) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + com.pocketagent.app.util.AppErrors.handler)
     private val _state = MutableStateFlow(
         (InstallSession.decode(runCatching { stateFile.readText() }.getOrNull()) ?: InstallSession()).afterRestart()
             .withPackages(PackageCommands.DEV_TOOLS))

@@ -422,7 +422,7 @@
     <string name="replace_file">جایگزینی کل فایل</string>
     <string name="require_approval_default">ابزارها به‌طور پیش‌فرض نیاز به تأیید دارند</string>
     <string name="restore">بازگردانی</string>
-    <string name="restore_checkpoint">بازگردانی چک‌پوینت</string>
+    <string name="restore_checkpoint">بازگشت به این نقطه</string>
     <string name="restore_checkpoint_msg">فایل‌های پروژه به وضعیت قبل از این پیام برمی‌گردند (پوشه .git دست نمی‌خورد). ادامه می‌دهید؟</string>
     <string name="restored_n">%1$d فایل بازگردانی شد</string>
     <string name="rules">قوانین</string>
@@ -580,4 +580,31 @@
     <string name="yesterday">دیروز</string>
     <string name="you">شما</string>
     <string name="your_name">نام شما</string>
+    <!-- v1.2 part 4 hotfix -->
+    <string name="bg_tip_autostart">در تنظیمات «اجرای خودکار در پس‌زمینه» گوشی، Pocket Agent را روشن کنید تا کار با بستن برنامه متوقف نشود.</string>
+    <string name="approve_run">اجرا</string>
+    <string name="approve_ok">تأیید</string>
+    <string name="approve_always">همیشه برای این پروژه</string>
+    <string name="approve_show_cmd">نمایش دستور</string>
+    <string name="approve_hide_cmd">پنهان کردن دستور</string>
+    <string name="confirm_run_command">اجرای دستور</string>
+    <string name="confirm_run_diagnostics">بررسی خطاها</string>
+    <string name="confirm_install_package">نصب بسته</string>
+    <string name="confirm_git_push">ارسال به گیت‌هاب</string>
+    <string name="confirm_pr">ساخت Pull Request</string>
+    <string name="confirm_http">درخواست اینترنتی</string>
+    <string name="confirm_generic">نیاز به تأیید شما</string>
+    <string name="crash_title">برنامه دفعهٔ قبل بسته شد</string>
+    <string name="crash_body">گزارش خطا ذخیره شد. لطفاً آن را برای ما بفرستید تا مشکل را رفع کنیم.</string>
+    <string name="crash_share">اشتراک‌گذاری گزارش</string>
+    <string name="crash_copy">کپی</string>
+    <string name="crash_close">بستن</string>
+    <!-- v1.2 part 4 hotfix -->
+    <string name="auto_approve_readonly">اجرای خودکار دستورهای فقط‌خواندنی</string>
+    <string name="auto_approve_readonly_desc">دستورهایی که فقط چیزی را نشان می‌دهند (مثل فهرست فایل‌ها یا تاریخچهٔ گیت) بدون پرسیدن اجرا شوند. خود برنامه بررسی می‌کند، نه ایجنت.</string>
+    <string name="risk_read_only">فقط خواندن</string>
+    <string name="risk_changes_files">تغییر فایل</string>
+    <string name="risk_network">اینترنت</string>
+    <string name="risk_deletes">حذف</string>
+    <string name="approve_steps">این کارها انجام می‌شود:</string>
 </resources>

@@ -42,7 +42,7 @@ data class TermuxStatus(
  * Built-in: proot (bundled as libproot.so) + Alpine minirootfs in filesDir/linux/rootfs.
  */
 class ExecManager(private val context: Context, private val settings: SettingsStore, private val projects: ProjectRepo, val termux: TermuxRunner) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + com.pocketagent.app.util.AppErrors.handler)
     val builtin = BuiltinLinux(context, projects)
 
     val runs = MutableStateFlow<List<RunInfo>>(emptyList())

@@ -29,28 +29,48 @@ import java.util.concurrent.TimeUnit
  * START_STICKY: if the system kills the process, Android restarts the service and the app resumes saved tasks.
  */
 class AgentService : Service() {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main + com.pocketagent.app.util.AppErrors.handler)
 
     override fun onBind(intent: Intent?): IBinder? = null
+
+    @Volatile private var lastStartId = 0
+    @Volatile private var foreground = false
+
+    /**
+     * v1.2 hotfix: every startForegroundService() must be answered by startForeground() within a few seconds, otherwise
+     * Android kills the app (ForegroundServiceDidNotStartInTimeException) — so it is called on every start request, and
+     * the service only stops itself for the newest request (stopSelfResult) so a stop never races a new start.
+     */
+    private fun goForeground(): Boolean = try {
+        val n = build(getString(R.string.notif_running), "", null)
+        if (Build.VERSION.SDK_INT >= 29) startForeground(ID_PROGRESS, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        else startForeground(ID_PROGRESS, n)
+        foreground = true; true
+    } catch (e: Exception) { com.pocketagent.app.util.AppErrors.log("AgentService.startForeground", e); false }
 
     override fun onCreate() {
         super.onCreate()
         ensureChannels(this)
-        val n = build(getString(R.string.notif_running), "", null)
-        try {
-            if (Build.VERSION.SDK_INT >= 29) startForeground(ID_PROGRESS, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-            else startForeground(ID_PROGRESS, n)
-        } catch (e: Exception) { stopSelf(); return }
+        goForeground()
         val agent = PocketAgentApp.instance.agent
         scope.launch {
             combine(agent.running, agent.status, agent.statusArgs, agent.liveCommand, agent.stepNo) { r, s, a, lc, st -> listOf(r, s, a, lc, st) }.collect {
+                try { update(agent) } catch (e: CancellationException) { throw e } catch (e: Exception) { com.pocketagent.app.util.AppErrors.log("AgentService.update", e) }
+            }
+        }
+    }
+
+    private suspend fun update(agent: com.pocketagent.app.agent.AgentManager) {
                 val r = agent.running.value
                 if (r.isEmpty()) {
                     delay(2500)
                     // saved tasks are being resumed: give them a moment, then stop anyway (never a stuck notification)
                     if (agent.running.value.isEmpty() && agent.hasActiveTasks()) delay(10_000)
-                    if (agent.running.value.isEmpty()) { stopForeground(STOP_FOREGROUND_REMOVE); stopSelf() }
-                    return@collect
+                    if (agent.running.value.isEmpty()) {
+                        val id = lastStartId
+                        if (stopSelfResult(id)) { stopForeground(STOP_FOREGROUND_REMOVE); foreground = false }
+                    }
+                    return
                 }
                 val dao = PocketAgentApp.instance.db.chatDao()
                 val words = words(this@AgentService)
@@ -65,11 +85,11 @@ class AgentService : Service() {
                 val title = single?.first?.title?.ifBlank { getString(R.string.new_chat) } ?: getString(R.string.notif_tasks, r.size)
                 val text = if (single != null) single.second + single.third else lines.joinToString("\n") { (c, s, n) -> c.title.ifBlank { getString(R.string.new_chat) } + " — " + s + n }
                 if (canNotify(this@AgentService)) NotificationManagerCompat.from(this@AgentService).notify(ID_PROGRESS, build(title, text, single?.first?.id))
-            }
-        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        lastStartId = startId
+        goForeground()
         if (intent?.action == ACTION_STOP) PocketAgentApp.instance.agent.stopAll()
         // restarted by the system after the process died: continue saved tasks
         if (intent == null) PocketAgentApp.instance.agent.resumeNow()

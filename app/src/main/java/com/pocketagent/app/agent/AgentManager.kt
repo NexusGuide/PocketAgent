@@ -29,7 +29,11 @@ import java.io.File
 import java.util.Base64
 import java.util.UUID
 
-data class ConfirmRequest(val title: String, val message: String, val deferred: CompletableDeferred<Boolean>)
+data class ConfirmRequest(val title: String, val message: String, val deferred: CompletableDeferred<Boolean>,
+    /** v1.2 hotfix: the chat that asks (inline approval card there) and, for commands, the parsed parts */
+    val chatId: Long? = null, val project: String? = null, val command: String? = null, val engine: String? = null, val cwd: String? = null,
+    /** plain-language explanation from the model (null → the card explains the command locally) and its risk level */
+    val explanation: String? = null, val risk: com.pocketagent.app.util.Risk? = null)
 /** A command the agent is running right now in a chat (live terminal card / notification). */
 data class LiveCmd(val runId: String?, val cmd: String, val startedAt: Long = System.currentTimeMillis())
 /** Something the user must approve; shown in chat and as a notification with Approve/Deny actions. */
@@ -67,7 +71,7 @@ class AgentManager(
     val checkpoints: Checkpoints,
     val indexes: IndexManager,
 ) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + com.pocketagent.app.util.AppErrors.handler)
     private val jobs = java.util.concurrent.ConcurrentHashMap<Long, Job>()
     private val pendingChanges = java.util.concurrent.ConcurrentHashMap<Long, CompletableDeferred<Boolean>>()
     /** request_connection cards waiting for the user: tool-message id → tool result text (never contains the secret). */
@@ -109,14 +113,41 @@ class AgentManager(
 
     fun answerConfirm(ok: Boolean) { confirm.value?.deferred?.complete(ok); confirm.value = null }
 
+    /** "Always for this project": commands in [project] run without asking from now on (Settings can undo it). */
+    fun alwaysRunCommands(project: String) {
+        settings.update { it.copy(alwaysRunProjects = it.alwaysRunProjects + project) }
+        answerConfirm(true)
+    }
+
     private val confirmMutex = Mutex()
-    suspend fun askConfirm(title: String, message: String): Boolean = confirmMutex.withLock {
+    /** The chat screen currently on screen (its approvals are shown inline as cards instead of a dialog). */
+    val visibleChat = MutableStateFlow<Long?>(null)
+
+    /** Time each chat spent waiting for the user's approval in its current run (the live timer pauses meanwhile). */
+    val approvalWait = MutableStateFlow<Map<Long, Pair<Long, Long?>>>(emptyMap())   // chatId → (accumulated ms, waiting since)
+    private fun beginWait(chatId: Long?) { if (chatId != null) approvalWait.update { m -> m + (chatId to ((m[chatId]?.first ?: 0L) to System.currentTimeMillis())) } }
+    private fun endWait(chatId: Long?) {
+        if (chatId == null) return
+        approvalWait.update { m -> val (acc, since) = m[chatId] ?: return@update m; m + (chatId to ((acc + (since?.let { System.currentTimeMillis() - it } ?: 0L)) to null)) }
+    }
+
+    suspend fun askConfirm(title: String, message: String, chatId: Long? = null, project: String? = null): Boolean = confirmMutex.withLock {
+        val cmd = if (title == "run_command" || title == "run_diagnostics") com.pocketagent.app.util.ConfirmParts.command(message) else null
+        // optional: read-only commands (checked locally, never trusting the model's label) run without asking
+        if (cmd != null && settings.state.value.autoApproveReadOnly && com.pocketagent.app.util.CommandSummary.isReadOnly(cmd.command)) return@withLock true
         val d = CompletableDeferred<Boolean>()
-        confirm.value = ConfirmRequest(title, message, d)
-        val ap = Approval("confirm", running.value.singleOrNull(), null, title, message.take(300))
+        val (why, _) = com.pocketagent.app.util.ConfirmParts.why(message)
+        val cid = chatId ?: running.value.singleOrNull()
+        confirm.value = ConfirmRequest(title, message, d, cid, project, cmd?.command, cmd?.engine, cmd?.cwd, cmd?.explanation ?: why, cmd?.risk)
+        val prevStatus = cid?.let { status.value[it] }
+        if (cid != null) status.update { it + (cid to "awaiting_approval") }
+        beginWait(cid)
+        val ap = Approval("confirm", cid, null, title, message.take(300))
         approvals.update { it + ap }
         AgentService.notifyApproval(context, ap)
         try { d.await() } finally {
+            endWait(cid)
+            if (cid != null && prevStatus != null && cid in running.value) status.update { it + (cid to prevStatus) }
             if (confirm.value?.deferred === d) confirm.value = null
             approvals.update { l -> l.filterNot { it === ap } }
             AgentService.cancelApproval(context, ap)
@@ -244,12 +275,12 @@ class AgentManager(
         root = projects.dir(project),
         githubAccount = { githubAccountFor(project) },
         gitAuthor = { authorFor(project) },
-        confirm = { t, m -> askConfirm(t, m) },
+        confirm = { t, m -> askConfirm(t, m, chatId, project) },
         ext = ExtraTools(
             root = projects.dir(project), skills = skills, memory = memory,
             secrets = { secure.secrets.value },
-            confirm = { t, m -> askConfirm(t, m) },
-            autoApproveCommands = { settings.state.value.autoApproveCommands },
+            confirm = { t, m -> askConfirm(t, m, chatId, project) },
+            autoApproveCommands = { settings.state.value.autoApproveCommands || project in settings.state.value.alwaysRunProjects },
             codebaseSearch = { q, k -> indexes.search(project, projects.dir(project), q, k) },
             runCommand = { cmd, cwd, timeout, source, keep ->
                 if (chatId != null) liveCommand.update { it + (chatId to LiveCmd(null, cmd)) }
@@ -519,6 +550,7 @@ class AgentManager(
         val now0 = System.currentTimeMillis()
         if (!keepTask) activeTasks.put(ActiveTask(chatId, 0, now0, now0, activeTasks.get(chatId)?.resumes ?: 0))
         com.pocketagent.app.service.ResumeWorker.schedule(context)
+        approvalWait.update { it - chatId }
         val job = scope.launch(start = CoroutineStart.LAZY) {
             try {
                 body()
@@ -607,6 +639,7 @@ class AgentManager(
             images = if (withImages) loadImages(m) else emptyList())
         "assistant" -> LlmMessage("assistant", m.content, m.toolCallsJson?.let { AppJson.decodeFromString(callsSer, it) } ?: emptyList())
         "tool" -> LlmMessage("tool", m.content, toolCallId = m.toolCallId, toolName = m.toolName)
+        "system" -> if (com.pocketagent.app.util.StopRule.isNudge(m.content)) LlmMessage("user", m.content.removePrefix(com.pocketagent.app.util.StopRule.MARKER)) else null
         else -> null
     }
 
@@ -672,6 +705,9 @@ class AgentManager(
             if (mcpCount > 0) appendLine("MCP tools (named server__tool) are available from the user's MCP servers.")
             appendLine("Secrets: when a task needs a missing or rejected API key, token or GitHub login, call request_connection (the user enters it in a secure card; you get only the test result). Never ask for secrets in chat and never print them.")
             appendLine("GitHub: after an account is connected call git_setup (sets the repo's git name/email and, if you know it, remote_url), commit with git_commit; git_push and PRs always ask the user for approval.")
+            appendLine("To look at a GitHub repository (e.g. one of the connected user's repos), use github_read_repo (GitHub API with the connected account: file tree, README, files) instead of fetch_url on github.com pages; clone it only when you need to run or change it.")
+            appendLine("Commands: every run_command needs `explanation` — one or two plain, non-technical sentences in the user's conversation language saying what it does and why (the user may not read shell) — and `risk` (read_only | changes_files | network | deletes). Prefer small, single-purpose commands (one thing per call); do not chain many unrelated commands with `echo ===X===` separators. Use read_file / list_dir / search_code instead of cat / ls / grep. File writes, deletes and git_push also take a short `explanation`.")
+            appendLine("Never end a turn by only announcing what you will do: do it with tools in the same turn, or give the final answer / ask a question.")
             appendLine("For a GitHub issue task: read the issue, create a branch (e.g. fix/issue-N), make the changes, git_commit, then github_create_pr with 'Fixes #N' in the body.")
             if (!isSub && mode != AgentMode.ASK) appendLine("For large tasks you can delegate independent parts with spawn_subagent (they run in parallel).")
             if (sk.isNotEmpty()) {
@@ -714,12 +750,14 @@ class AgentManager(
                 content = "", changeJson = AppJson.encodeToString(FileChange.serializer(), change), changeStatus = if (auto) "accepted" else "pending"))
             val accepted = if (auto) true else {
                 setStatus("awaiting_approval")
+                beginWait(chatId)
                 val ap = Approval("change", chatId, id, change.path, change.kind)
                 approvals.update { it + ap }
                 AgentService.notifyApproval(context, ap)
                 val d = CompletableDeferred<Boolean>()
                 pendingChanges[id] = d
                 try { d.await() } finally {
+                    endWait(chatId)
                     pendingChanges.remove(id)
                     approvals.update { l -> l.filterNot { it === ap } }
                     AgentService.cancelApproval(context, ap)
@@ -833,6 +871,7 @@ class AgentManager(
         val isSub = subParent != null
         val maxSteps = settings.state.value.maxSteps.coerceIn(1, 200).let { if (isSub) minOf(it, 30) else it }
         var lastText = ""
+        var nudged = false
         for (step in firstStep.coerceAtMost(maxSteps)..maxSteps) {
             currentCoroutineContext().ensureActive()
             if (!isSub) {
@@ -856,7 +895,15 @@ class AgentManager(
             } finally { io.endStream() }
             io.onAssistant(result)
             if (result.text.isNotBlank()) lastText = result.text
-            if (result.toolCalls.isEmpty()) return lastText
+            if (result.toolCalls.isEmpty()) {
+                // "Sure — I'll check the repo." is not an answer: continue once with a hidden nudge
+                if (!isSub && !general && com.pocketagent.app.util.StopRule.shouldNudge(mode == AgentMode.AGENT, false, nudged, result.text)) {
+                    nudged = true
+                    io.note(com.pocketagent.app.util.StopRule.MARKER + com.pocketagent.app.util.StopRule.NUDGE)
+                    continue
+                }
+                return lastText
+            }
 
             val exec = executorFor(chat.projectName, if (isSub) null else chatId)
             coroutineScope {
@@ -879,7 +926,17 @@ class AgentManager(
         return lastText
     }
 
+    /** v1.2 hotfix: a tool that throws (anything but cancellation) becomes an error result for the model instead of ending the run / crashing. */
     private suspend fun executeOne(io: LoopIo, exec: ToolExecutor, tc: ToolCall, mode: AgentMode, routes: Map<String, McpRoute>) {
+        try { executeOneUnsafe(io, exec, tc, mode, routes) }
+        catch (e: CancellationException) { throw e }
+        catch (e: Throwable) {
+            com.pocketagent.app.util.AppErrors.log("tool ${tc.name}", e)
+            io.onTool(tc, "Error: the tool failed inside the app (${e.javaClass.simpleName}: ${e.message}). Try another way.", true)
+        }
+    }
+
+    private suspend fun executeOneUnsafe(io: LoopIo, exec: ToolExecutor, tc: ToolCall, mode: AgentMode, routes: Map<String, McpRoute>) {
         if (tc.name == "request_connection") { requestConnection(io, tc); return }
         val route = routes[tc.name]
         if (mode != AgentMode.AGENT && tc.name !in ToolSpecs.READ_ONLY) {

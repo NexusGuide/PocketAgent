@@ -422,7 +422,7 @@
     <string name="replace_file">Replace file</string>
     <string name="require_approval_default">Tools require approval by default</string>
     <string name="restore">Restore</string>
-    <string name="restore_checkpoint">Restore checkpoint</string>
+    <string name="restore_checkpoint">Restore to here</string>
     <string name="restore_checkpoint_msg">Project files go back to their state before this message (.git is untouched). Continue?</string>
     <string name="restored_n">%1$d files restored</string>
     <string name="rules">Rules</string>
@@ -580,4 +580,31 @@
     <string name="yesterday">Yesterday</string>
     <string name="you">You</string>
     <string name="your_name">Your name</string>
+    <!-- v1.2 part 4 hotfix -->
+    <string name="bg_tip_autostart">Turn on Pocket Agent in your phone\'s \"Background autostart\" settings so tasks keep going when you close the app.</string>
+    <string name="approve_run">Run</string>
+    <string name="approve_ok">Approve</string>
+    <string name="approve_always">Always for this project</string>
+    <string name="approve_show_cmd">Show command</string>
+    <string name="approve_hide_cmd">Hide command</string>
+    <string name="confirm_run_command">Run a command</string>
+    <string name="confirm_run_diagnostics">Check for errors</string>
+    <string name="confirm_install_package">Install packages</string>
+    <string name="confirm_git_push">Push to GitHub</string>
+    <string name="confirm_pr">Open a Pull Request</string>
+    <string name="confirm_http">Web request</string>
+    <string name="confirm_generic">Needs your OK</string>
+    <string name="crash_title">برنامه دفعهٔ قبل بسته شد · The app closed unexpectedly last time</string>
+    <string name="crash_body">An error report was saved. Please send it to us so we can fix the problem.</string>
+    <string name="crash_share">Share report</string>
+    <string name="crash_copy">Copy</string>
+    <string name="crash_close">Close</string>
+    <!-- v1.2 part 4 hotfix -->
+    <string name="auto_approve_readonly">Run read-only commands automatically</string>
+    <string name="auto_approve_readonly_desc">Commands that only show something (like listing files or the git history) run without asking. The app checks this itself, not the agent.</string>
+    <string name="risk_read_only">Read-only</string>
+    <string name="risk_changes_files">Changes files</string>
+    <string name="risk_network">Internet</string>
+    <string name="risk_deletes">Deletes</string>
+    <string name="approve_steps">This will:</string>
 </resources>

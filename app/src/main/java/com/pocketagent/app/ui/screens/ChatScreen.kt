@@ -114,6 +114,7 @@ fun ChatScreen(nav: NavController, chatId: Long) {
     val byId = remember(visible) { visible.associateBy { it.id } }
     val segments = remember(visible) { ChatTimeline.segments(visible.map { it.toRunMsg() }) }
     val liveCmds by app.agent.liveCommand.collectAsStateWithLifecycle()
+    val waitMap by app.agent.approvalWait.collectAsStateWithLifecycle()
     val s by app.settings.state.collectAsStateWithLifecycle()
     LaunchedEffect(segments.size, visible.size, streamText?.length, agentStatus, subs.size) {
         val total = segments.size
@@ -129,6 +130,17 @@ fun ChatScreen(nav: NavController, chatId: Long) {
             val cfg = android.content.res.Configuration(context.resources.configuration).apply { setLocale(java.util.Locale("fa")) }
             context.createConfigurationContext(cfg).getString(if (general) R.string.ask_anything else R.string.input_hint_mentions)
         } else null
+    }
+    // v1.2 hotfix: a Persian conversation shows its run lines, cards and buttons in Persian even when the app is in English
+    val faChat = remember(visible.lastOrNull { it.role == "user" }?.id) {
+        val lastUser = visible.lastOrNull { it.role == "user" }?.content
+        lastUser != null && Bidi.hasRtl(lastUser) && context.resources.configuration.locales[0]?.language != "fa"
+    }
+    // approvals of this chat are shown inline (not as a dialog) while it is on screen
+    val confirmReq by app.agent.confirm.collectAsStateWithLifecycle()
+    DisposableEffect(chatId) {
+        app.agent.visibleChat.value = chatId
+        onDispose { if (app.agent.visibleChat.value == chatId) app.agent.visibleChat.value = null }
     }
     val drawer = rememberDrawerState(DrawerValue.Closed)
     val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
@@ -173,6 +185,7 @@ fun ChatScreen(nav: NavController, chatId: Long) {
                     }
                 }
             }
+            PersianIf(faChat) {
             if (providers.isEmpty()) {
                 Card(Modifier.padding(8.dp).fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)) {
                     Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -205,7 +218,8 @@ fun ChatScreen(nav: NavController, chatId: Long) {
                             val sum = remember(seg, liveNow) { RunSummary.build(seg.user, seg.msgs, liveNow) }
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 RunBlock(seg.key, seg.user?.let { byId[it.id] }, sum, byId,
-                                    LiveRun(liveNow, agentStatus, if (liveNow) streamText else null, if (liveNow) liveCmds[chatId] else null), s.stepDetails,
+                                    LiveRun(liveNow, agentStatus, if (liveNow) streamText else null, if (liveNow) liveCmds[chatId] else null,
+                                        if (last) waitMap[chatId]?.first ?: 0L else 0L, if (liveNow) waitMap[chatId]?.second else null), s.stepDetails,
                                     onContinue = if (last && StepLimit.canContinue(seg.msgs, isRunning)) ({ app.agent.continueRun(chatId) }) else null,
                                     answer = { m -> msgRow(m) })
                                 if (liveNow && subs.isNotEmpty()) SubagentsCard(subs)
@@ -237,6 +251,7 @@ fun ChatScreen(nav: NavController, chatId: Long) {
                     }
                 }
             }
+            confirmReq?.takeIf { it.chatId == chatId }?.let { ConfirmRequestCard(it, Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) }
             // Termux problem seen in a run (allow-external-apps / error 2…): guide card with the one-line fix
             val termuxIssue by app.exec.termuxIssue.collectAsStateWithLifecycle()
             if (!general && termuxIssue != null) TermuxFixCard(termuxIssue!!, Modifier.padding(horizontal = 12.dp, vertical = 4.dp), onDismiss = { app.exec.termuxIssue.value = null })
@@ -260,6 +275,7 @@ fun ChatScreen(nav: NavController, chatId: Long) {
                     }
                 },
             )
+            }
         }
     }
 

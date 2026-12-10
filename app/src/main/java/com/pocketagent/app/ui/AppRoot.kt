@@ -10,6 +10,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.animation.*
 import androidx.compose.animation.core.tween
@@ -95,13 +96,24 @@ fun AppRoot(openChat: Long? = null, onOpened: () -> Unit = {}) {
     }
 
     }
+    // v1.2 hotfix: approvals of the chat on screen are inline cards there; others get the same card in a dialog
+    val visibleChat by app.agent.visibleChat.collectAsStateWithLifecycle()
     confirm?.let { c ->
-        AlertDialog(
-            onDismissRequest = { },
-            title = { Text(stringResource(R.string.confirm_title) + ": " + c.title) },
-            text = { androidx.compose.foundation.layout.Column(androidx.compose.ui.Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) { Text(c.message) } },
-            confirmButton = { TextButton(onClick = { app.agent.answerConfirm(true) }) { Text(stringResource(R.string.confirm_yes)) } },
-            dismissButton = { TextButton(onClick = { app.agent.answerConfirm(false) }) { Text(stringResource(R.string.cancel)) } },
-        )
+        if (c.chatId == null || c.chatId != visibleChat) androidx.compose.ui.window.Dialog(onDismissRequest = { }) {
+            com.pocketagent.app.ui.components.ConfirmRequestCard(c)
+        }
+    }
+    // v1.2 hotfix: after a crash, offer the saved report once (copy / share)
+    var crashFile by androidx.compose.runtime.remember {
+        val seen = app.settings.state.value.crashSeenAt
+        val files = app.crashDir.listFiles()?.toList().orEmpty()
+        val e = com.pocketagent.app.util.CrashReports.unseen(files.map { com.pocketagent.app.util.CrashReports.Entry(it.name, it.lastModified()) }, seen)
+        androidx.compose.runtime.mutableStateOf(e?.let { x -> files.first { it.name == x.name } })
+    }
+    crashFile?.let { f ->
+        com.pocketagent.app.ui.components.CrashNotice(f) {
+            app.settings.update { it.copy(crashSeenAt = maxOf(it.crashSeenAt, f.lastModified())) }
+            crashFile = null
+        }
     }
 }

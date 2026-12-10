@@ -48,6 +48,11 @@ data class Settings(
     val stepDetails: Boolean = false,        // v1.2: agent runs expanded (live step list) instead of the quiet one-line view
     val showMsgTokens: Boolean = false,      // v1.2: token counters under each message
     val bgTipDismissed: Boolean = false,     // v1.2: "keep running in background" tip in chat dismissed
+    val autostartDone: Boolean = false,      // v1.2 hotfix: user came back from the MIUI/HyperOS autostart page (cannot be read)
+    val autostartOpened: Boolean = false,    // v1.2 hotfix: autostart page was opened; becomes autostartDone on the next resume
+    val crashSeenAt: Long = 0,               // v1.2 hotfix: newest crash log the user already saw
+    val alwaysRunProjects: Set<String> = emptySet(),
+    val autoApproveReadOnly: Boolean = false, // v1.2 hotfix: commands that only read (checked locally) run without asking // v1.2 hotfix: projects whose commands run without asking ("always for this project")
 )
 
 /** Plain (non-secret) settings. */
@@ -88,6 +93,11 @@ class SettingsStore(context: Context) {
         stepDetails = prefs.getBoolean("stepDetails", false),
         showMsgTokens = prefs.getBoolean("showMsgTokens", false),
         bgTipDismissed = prefs.getBoolean("bgTipDismissed", false),
+        autostartDone = prefs.getBoolean("autostartDone", false),
+        autostartOpened = prefs.getBoolean("autostartOpened", false),
+        crashSeenAt = prefs.getLong("crashSeenAt", 0L),
+        autoApproveReadOnly = prefs.getBoolean("autoApproveReadOnly", false),
+        alwaysRunProjects = prefs.getStringSet("alwaysRunProjects", emptySet())?.toSet() ?: emptySet(),
     )
 
     fun update(f: (Settings) -> Settings) {
@@ -122,6 +132,11 @@ class SettingsStore(context: Context) {
             .putBoolean("stepDetails", n.stepDetails)
             .putBoolean("showMsgTokens", n.showMsgTokens)
             .putBoolean("bgTipDismissed", n.bgTipDismissed)
+            .putBoolean("autostartDone", n.autostartDone)
+            .putBoolean("autostartOpened", n.autostartOpened)
+            .putLong("crashSeenAt", n.crashSeenAt)
+            .putStringSet("alwaysRunProjects", n.alwaysRunProjects)
+            .putBoolean("autoApproveReadOnly", n.autoApproveReadOnly)
             .putBoolean("maxSteps_v12", true)
             .apply()
         _state.value = n

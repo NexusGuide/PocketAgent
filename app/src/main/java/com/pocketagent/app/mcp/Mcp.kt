@@ -239,7 +239,7 @@ class McpClient(private val cfg: McpServerConfig, baseClient: OkHttpClient = Htt
 
     private suspend fun openSse() {
         if (sseScope != null) return
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + com.pocketagent.app.util.AppErrors.handler)
         sseScope = scope
         val endpoint = CompletableDeferred<String>()
         scope.launch {

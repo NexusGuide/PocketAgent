@@ -58,6 +58,7 @@ object StepLabels {
             "edit_file" -> (if (fa) "ویرایش " else "Edit ") + (p() ?: "?")
             "delete_file" -> (if (fa) "حذف " else "Delete ") + (p() ?: "?")
             "fetch_url" -> (if (fa) "خواندن صفحه " else "Open ") + ltr(host(a.s("url")), lang)
+            "github_read_repo" -> (if (fa) "خواندن ریپو " else "Read repo ") + ltr(listOfNotNull(a.s("repo"), a.s("path")).joinToString(" · ").ifEmpty { "origin" }, lang)
             "http_request" -> (if (fa) "درخواست " else "Request ") + ltr(((a.s("method") ?: "GET").uppercase() + " " + host(a.s("url"))), lang)
             "git_status" -> ltr("git status", lang)
             "git_diff" -> ltr("git diff", lang)
@@ -107,6 +108,7 @@ object StepLabels {
             "run_diagnostics" -> if (fa) "در حال بررسی خطاها…" else "Checking for errors…"
             "install_package" -> if (fa) "در حال نصب بسته…" else "Installing packages…"
             "fetch_url", "http_request" -> if (fa) "در حال خواندن وب…" else "Reading the web…"
+            "github_read_repo" -> if (fa) "در حال خواندن ریپو…" else "Reading the repository…"
             "awaiting_approval" -> if (fa) "منتظر تأیید شما…" else "Waiting for your approval…"
             "awaiting_connection" -> if (fa) "منتظر اتصال…" else "Waiting for a connection…"
             "subagents", "spawn_subagent" -> if (fa) "زیرایجنت‌ها در حال کارند…" else "Sub-agents working…"
@@ -249,6 +251,7 @@ data class RunSummary(
                 "system" -> {
                     val lim = StepLimit.parse(m.content)
                     when {
+                        StopRule.isNudge(m.content) -> {}   // hidden "continue" nudge sent to the model
                         lim != null -> max = lim
                         m.content.startsWith("⏹") -> stopped = true
                         m.isError -> error = m.content.removePrefix("⚠").trim()
