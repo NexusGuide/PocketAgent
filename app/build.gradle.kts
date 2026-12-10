@@ -110,6 +110,7 @@ dependencies {
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
+    testImplementation("org.xerial:sqlite-jdbc:3.45.3.0")   // MigrationTest: checks Room migration SQL against exported schemas
 
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.0.4")
 }

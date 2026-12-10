@@ -55,6 +55,7 @@ import com.pocketagent.app.data.Attachment
 import com.pocketagent.app.data.MessageEntity
 import com.pocketagent.app.ui.components.*
 import com.pocketagent.app.util.Mentions
+import com.pocketagent.app.ui.theme.forContent
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -68,6 +69,13 @@ fun fmtTokens(n: Long): String = when {
 }
 
 private val attListSer = ListSerializer(Attachment.serializer())
+
+/** Text to pre-fill in a chat's composer the first time it opens (e.g. from a home suggestion). */
+object ChatDrafts {
+    private val drafts = java.util.concurrent.ConcurrentHashMap<Long, String>()
+    fun put(chatId: Long, text: String) { drafts[chatId] = text }
+    fun take(chatId: Long): String? = drafts.remove(chatId)
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -88,7 +96,7 @@ fun ChatScreen(nav: NavController, chatId: Long) {
     val streamText = streamingMap[chatId]
     val agentStatus = statusMap[chatId]
     val subs = subMap[chatId].orEmpty()
-    var input by remember { mutableStateOf(TextFieldValue("")) }
+    var input by remember { mutableStateOf(ChatDrafts.take(chatId).let { TextFieldValue(it ?: "", TextRange(it?.length ?: 0)) }) }
     var attachments by remember { mutableStateOf(listOf<Attachment>()) }
     var showModelPicker by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
@@ -123,29 +131,34 @@ fun ChatScreen(nav: NavController, chatId: Long) {
 
     val general = project?.let { AgentManager.isGeneral(it) } == true
     val drawer = rememberDrawerState(DrawerValue.Closed)
-    val generalChats by dao.chatsFor(AgentManager.GENERAL).collectAsStateWithLifecycle(emptyList())
-    ModalNavigationDrawer(drawerState = drawer, gesturesEnabled = general, drawerContent = {
-        ModalDrawerSheet(drawerContainerColor = MaterialTheme.colorScheme.surface, drawerShape = RoundedCornerShape(topEnd = 28.dp, bottomEnd = 28.dp)) {
-            Text(stringResource(R.string.conversations), style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(20.dp))
-            PillButton(stringResource(R.string.new_chat), {
-                scope.launch { drawer.close(); val id = newGeneralChat(); nav.navigate(com.pocketagent.app.ui.Routes.chat(id)) { popUpTo("chat/{id}") { inclusive = true } } }
-            }, style = PillStyle.PRIMARY, icon = Icons.Default.Add, modifier = Modifier.padding(horizontal = 16.dp))
-            Spacer(Modifier.height(10.dp))
-            LazyColumn(contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                items(generalChats, key = { it.id }) { gc ->
-                    NavigationDrawerItem(label = { Text(gc.title.ifBlank { stringResource(R.string.new_chat) }, maxLines = 1, overflow = TextOverflow.Ellipsis) }, selected = gc.id == chatId,
-                        onClick = { scope.launch { drawer.close() }; if (gc.id != chatId) nav.navigate(com.pocketagent.app.ui.Routes.chat(gc.id)) { popUpTo("chat/{id}") { inclusive = true } } },
-                        shape = RoundedCornerShape(16.dp))
-                }
-            }
-        }
-    }) {
+    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+    // multi-select
+    var selecting by remember { mutableStateOf(false) }
+    var selectedIds by remember { mutableStateOf(setOf<Long>()) }
+    var editing by remember { mutableStateOf<MessageEntity?>(null) }
+    val selectable = remember(visible) { visible.filter { (it.role == "user" || it.role == "assistant") && it.content.isNotBlank() } }
+    val lastAssistantId = remember(visible) { visible.lastOrNull { it.role == "assistant" && it.content.isNotBlank() }?.id }
+    fun exitSelection() { selecting = false; selectedIds = emptySet() }
+    androidx.activity.compose.BackHandler(selecting) { exitSelection() }
+    androidx.activity.compose.BackHandler(drawer.isOpen && !selecting) { scope.launch { drawer.close() } }
+    val copiedMsg = stringResource(R.string.copied)
+    fun copyText(t: String, toast: Boolean = true) { clipboard.setText(androidx.compose.ui.text.AnnotatedString(t)); if (toast) Toast.makeText(context, copiedMsg, Toast.LENGTH_SHORT).show() }
+    fun shareText(t: String) {
+        val send = android.content.Intent(android.content.Intent.ACTION_SEND).setType("text/plain").putExtra(android.content.Intent.EXTRA_TEXT, t)
+        runCatching { context.startActivity(android.content.Intent.createChooser(send, null)) }
+    }
+    fun selectedText() = com.pocketagent.app.util.ChatExport.plain(selectable.filter { it.id in selectedIds }.map { com.pocketagent.app.util.ChatExport.Msg(it.role, it.content) })
+
+    AppDrawer(nav, drawer, currentChatId = chatId, currentSection = 0, gesturesEnabled = general && !selecting) {
         Column(Modifier.fillMaxSize().imePadding()) {
-            Row(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                GlassIconButton(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back), { nav.popBackStack() }, size = 42.dp)
-                if (general) { Spacer(Modifier.width(8.dp)); GlassIconButton(Icons.Default.Menu, stringResource(R.string.conversations), { scope.launch { drawer.open() } }, size = 42.dp) }
+            if (selecting) SelectionBar(selectedIds.size, selectedIds.size == selectable.size && selectable.isNotEmpty(), onClose = { exitSelection() },
+                onToggleAll = { selectedIds = if (selectedIds.size == selectable.size) emptySet() else selectable.map { it.id }.toSet() })
+            else Row(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                GlassIconButton(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back), { nav.popBackStack() }, size = 38.dp)
+                if (general) { Spacer(Modifier.width(8.dp)); GlassIconButton(painterResource(R.drawable.ic_line_menu), stringResource(R.string.conversations), { scope.launch { drawer.open() } }, size = 38.dp) }
                 Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                    Text(c?.title?.ifBlank { null } ?: stringResource(R.string.new_chat), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
+                    val title = c?.title?.ifBlank { null } ?: stringResource(R.string.new_chat)
+                    Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall.forContent(title))
                     if (c != null) Ltr {
                         Text((if (general) "" else c.projectName + " · ") + "↑${fmtTokens(c.inputTokens)}  ↓${fmtTokens(c.outputTokens)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                     }
@@ -153,9 +166,10 @@ fun ChatScreen(nav: NavController, chatId: Long) {
                 Box {
                     IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, null) }
                     DropdownMenu(menu, { menu = false }) {
-                        DropdownMenuItem(text = { Text(stringResource(R.string.rename_chat)) }, onClick = { menu = false; renaming = true })
-                        DropdownMenuItem(text = { Text(stringResource(R.string.compact_now)) }, enabled = !isRunning, onClick = { menu = false; app.agent.compactNow(chatId) })
-                        if (!general) DropdownMenuItem(text = { Text(stringResource(R.string.open_files)) }, onClick = { menu = false; c?.let { nav.navigate(com.pocketagent.app.ui.Routes.project(it.projectName)) } })
+                        MenuItem(stringResource(R.string.rename_chat), R.drawable.ic_line_edit) { menu = false; renaming = true }
+                        MenuItem(stringResource(R.string.select_messages), R.drawable.ic_line_select, enabled = selectable.isNotEmpty()) { menu = false; selecting = true }
+                        MenuItem(stringResource(R.string.compact_now), R.drawable.ic_line_zap, enabled = !isRunning) { menu = false; app.agent.compactNow(chatId) }
+                        if (!general) MenuItem(stringResource(R.string.open_files), R.drawable.ic_line_folder) { menu = false; c?.let { nav.navigate(com.pocketagent.app.ui.Routes.project(it.projectName)) } }
                     }
                 }
             }
@@ -170,7 +184,15 @@ fun ChatScreen(nav: NavController, chatId: Long) {
             LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = listState, contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (visible.isEmpty() && !isRunning) item { if (general) EmptyState("✦", stringResource(R.string.empty_general_title), stringResource(R.string.empty_general_body)) else EmptyChatHint(c?.mode ?: "agent") }
                 items(visible, key = { it.id }) { m ->
-                    MessageItem(m, isRunning, onApply = if (general) null else { code, path -> applyReq = code to path }, onRestore = { restoreMsg = m })
+                    val canSelect = (m.role == "user" || m.role == "assistant") && m.content.isNotBlank()
+                    SelectableRow(selecting, canSelect, m.id in selectedIds, onToggle = { selectedIds = if (m.id in selectedIds) selectedIds - m.id else selectedIds + m.id }) {
+                        MessageItem(m, isRunning, onApply = if (general) null else { code, path -> applyReq = code to path }, onRestore = { restoreMsg = m },
+                            actions = if (selecting) null else MessageActionsSpec(
+                                onCopy = { copyText(m.content, toast = false) }, onShare = { shareText(m.content) },
+                                onRegenerate = if (m.role == "assistant" && m.id == lastAssistantId && !isRunning) ({ app.agent.regenerate(chatId) }) else null,
+                                onEdit = if (m.role == "user" && !isRunning) ({ editing = m }) else null,
+                                onSelect = { selecting = true; selectedIds = setOf(m.id) }))
+                    }
                 }
                 if (isRunning) item(key = "streaming") {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -211,7 +233,8 @@ fun ChatScreen(nav: NavController, chatId: Long) {
                     }
                 }
             }
-            Composer(
+            if (selecting) SelectionActions(enabled = selectedIds.isNotEmpty(), onCopy = { copyText(selectedText()); exitSelection() }, onShare = { shareText(selectedText()) })
+            else Composer(
                 input = input, onInput = { input = it }, general = general, isRunning = isRunning, canSend = input.text.isNotBlank() && providers.isNotEmpty(),
                 providerLabel = provider?.name ?: stringResource(R.string.no_provider), providerBrand = brandIcon(provider?.type), model = c?.model ?: "",
                 mode = c?.mode ?: "agent", onModel = { showModelPicker = true },
@@ -233,6 +256,19 @@ fun ChatScreen(nav: NavController, chatId: Long) {
     }
     if (renaming && c != null) TextInputDialog(stringResource(R.string.rename_chat), stringResource(R.string.name), c.title, stringResource(R.string.save),
         onConfirm = { t -> renaming = false; scope.launch { dao.rename(chatId, t) } }, onDismiss = { renaming = false })
+    editing?.let { m ->
+        var text by remember(m.id) { mutableStateOf(m.content) }
+        AlertDialog(onDismissRequest = { editing = null }, title = { Text(stringResource(R.string.edit_resend)) }, text = {
+            Column {
+                OutlinedTextField(text, { text = it }, modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp, max = 320.dp),
+                    textStyle = MaterialTheme.typography.bodyMedium.forContent(text).copy(textDirection = TextDirection.Content))
+                Spacer(Modifier.height(8.dp))
+                Text(stringResource(R.string.edit_resend_note), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }, confirmButton = {
+            TextButton(enabled = text.isNotBlank() && !isRunning, onClick = { editing = null; app.agent.editAndResend(m.id, text) }) { Text(stringResource(R.string.send)) }
+        }, dismissButton = { TextButton(onClick = { editing = null }) { Text(stringResource(R.string.cancel)) } })
+    }
     restoreMsg?.let { m ->
         ConfirmDialog(stringResource(R.string.restore_checkpoint), stringResource(R.string.restore_checkpoint_msg), stringResource(R.string.restore), onConfirm = {
             restoreMsg = null
@@ -317,7 +353,7 @@ private fun EmptyChatHint(mode: String) {
 }
 
 @Composable
-private fun MessageItem(m: MessageEntity, chatRunning: Boolean, onApply: ((String, String?) -> Unit)?, onRestore: () -> Unit) {
+private fun MessageItem(m: MessageEntity, chatRunning: Boolean, onApply: ((String, String?) -> Unit)?, onRestore: () -> Unit, actions: MessageActionsSpec? = null) {
     val app = PocketAgentApp.instance
     when (m.role) {
         "user" -> Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
@@ -331,7 +367,7 @@ private fun MessageItem(m: MessageEntity, chatRunning: Boolean, onApply: ((Strin
                 .background(Brush.linearGradient(listOf(g.accent.primary.copy(alpha = if (g.dark) 0.38f else 0.22f), g.accent.secondary.copy(alpha = if (g.dark) 0.22f else 0.14f))))
                 .border(1.dp, g.stroke, RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp, bottomStart = 22.dp, bottomEnd = 6.dp))) {
                 SelectionContainer {
-                    Text(m.content, modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp), style = MaterialTheme.typography.bodyLarge.copy(textDirection = TextDirection.Content))
+                    Text(m.content, modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp), style = MaterialTheme.typography.bodyLarge.forContent(m.content).copy(textDirection = TextDirection.Content))
                 }
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -341,13 +377,18 @@ private fun MessageItem(m: MessageEntity, chatRunning: Boolean, onApply: ((Strin
                     Text("⏪ " + stringResource(R.string.restore_checkpoint), fontSize = 11.sp)
                 }
             }
+            if (actions != null) MessageActionRow(actions, user = true)
         }
         "assistant" -> Column {
             AssistantMark()
             Spacer(Modifier.height(6.dp))
             MarkdownText(m.content, onApply = onApply)
-            if (m.outputTokens > 0 || m.inputTokens > 0) Ltr {
-                Text("↑${fmtTokens(m.inputTokens)} ↓${fmtTokens(m.outputTokens)}", fontSize = 10.sp, color = MaterialTheme.colorScheme.outline)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (actions != null) MessageActionRow(actions, user = false)
+                Spacer(Modifier.weight(1f))
+                if (m.outputTokens > 0 || m.inputTokens > 0) Ltr {
+                    Text("↑${fmtTokens(m.inputTokens)} ↓${fmtTokens(m.outputTokens)}", fontSize = 10.sp, color = MaterialTheme.colorScheme.outline)
+                }
             }
         }
         "tool" -> {
@@ -428,38 +469,29 @@ private fun Composer(
     var attachMenu by remember { mutableStateOf(false) }
     var modeMenu by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 12.dp, vertical = 8.dp)
-        .clip(RoundedCornerShape(28.dp)).background(if (g.dark) Color(0xF01B1D29) else Color(0xF7FFFFFF)).border(1.dp, g.stroke, RoundedCornerShape(28.dp))
+        .clip(RoundedCornerShape(24.dp)).background(if (g.dark) Color(0xF01B1D29) else Color(0xF7FFFFFF)).border(1.dp, g.stroke, RoundedCornerShape(24.dp))
         .padding(horizontal = 8.dp, vertical = 6.dp)) {
-        Box(Modifier.fillMaxWidth().heightIn(min = 44.dp, max = 200.dp).padding(horizontal = 10.dp, vertical = 10.dp)) {
+        Box(Modifier.fillMaxWidth().heightIn(min = 40.dp, max = 200.dp).padding(horizontal = 10.dp, vertical = 8.dp)) {
             if (input.text.isEmpty()) Text(stringResource(if (general) R.string.ask_anything else R.string.input_hint_mentions), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyLarge)
-            androidx.compose.foundation.text.BasicTextField(input, onInput, textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface, textDirection = TextDirection.Content),
+            androidx.compose.foundation.text.BasicTextField(input, onInput, textStyle = MaterialTheme.typography.bodyLarge.forContent(input.text).copy(color = MaterialTheme.colorScheme.onSurface, textDirection = TextDirection.Content),
                 cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary), modifier = Modifier.fillMaxWidth())
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box {
-                Box(Modifier.size(38.dp).clip(CircleShape).background(g.cardStrong).clickable { attachMenu = true }, contentAlignment = Alignment.Center) {
-                    Icon(Icons.Default.Add, stringResource(R.string.attach), Modifier.size(20.dp))
-                }
+                ComposerIcon(R.drawable.ic_line_plus, stringResource(R.string.attach), filled = true) { attachMenu = true }
                 DropdownMenu(attachMenu, { attachMenu = false }) {
-                    DropdownMenuItem(text = { Text("🖼 " + stringResource(R.string.attach_image)) }, onClick = { attachMenu = false; onAttachImage() })
-                    DropdownMenuItem(text = { Text("📄 " + stringResource(R.string.attach_file)) }, onClick = { attachMenu = false; onAttachFile() })
-                    if (!general) DropdownMenuItem(text = { Text("@ " + stringResource(R.string.mention_context)) }, onClick = { attachMenu = false; onMention() })
+                    MenuItem(stringResource(R.string.attach_image), R.drawable.ic_line_image) { attachMenu = false; onAttachImage() }
+                    MenuItem(stringResource(R.string.attach_file), R.drawable.ic_line_file) { attachMenu = false; onAttachFile() }
+                    if (!general) MenuItem(stringResource(R.string.mention_context), R.drawable.ic_line_at) { attachMenu = false; onMention() }
                 }
             }
             Spacer(Modifier.width(6.dp))
-            // model chip
-            Row(Modifier.weight(1f, fill = false).clip(CircleShape).background(g.cardStrong).clickable(onClick = onModel).padding(horizontal = 10.dp, vertical = 7.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                if (providerBrand != null) androidx.compose.foundation.Image(painterResource(providerBrand), null, Modifier.size(16.dp).clip(CircleShape).background(Color.White).padding(1.dp))
-                else Text("✦", fontSize = 12.sp)
-                Spacer(Modifier.width(6.dp))
-                Ltr { Text(model.ifBlank { providerLabel }, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis) }
-            }
+            ModelChip(model.ifBlank { providerLabel }, providerBrand, onModel, Modifier.weight(1f, fill = false))
             if (!general) {
                 Spacer(Modifier.width(6.dp))
                 Box {
                     Row(Modifier.clip(CircleShape).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)).clickable(enabled = !isRunning) { modeMenu = true }
-                        .padding(horizontal = 10.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+                        .padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(when (mode) { "ask" -> "💬 "; "plan" -> "🗺 "; else -> "⚡ " } + modeLabel(mode), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                     }
                     DropdownMenu(modeMenu, { modeMenu = false }) {
@@ -473,6 +505,83 @@ private fun Composer(
             Spacer(Modifier.weight(1f))
             SendButton(enabled = canSend, running = isRunning, onStop = onStop, onSend = onSend)
         }
+    }
+}
+
+/** Callbacks for the small action row under a message (null = action hidden). */
+class MessageActionsSpec(val onCopy: () -> Unit, val onShare: () -> Unit, val onRegenerate: (() -> Unit)?, val onEdit: (() -> Unit)?, val onSelect: () -> Unit)
+
+/** Compact, subtle icon row under a message: copy · share · regenerate (assistant) / edit & resend (user) · select. */
+@Composable
+private fun MessageActionRow(a: MessageActionsSpec, user: Boolean) {
+    var copied by remember { mutableStateOf(false) }
+    LaunchedEffect(copied) { if (copied) { kotlinx.coroutines.delay(1400); copied = false } }
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 2.dp)) {
+        MsgAction(if (copied) R.drawable.ic_line_check else R.drawable.ic_line_copy, stringResource(R.string.copy)) { a.onCopy(); copied = true }
+        if (user) a.onEdit?.let { MsgAction(R.drawable.ic_line_edit, stringResource(R.string.edit_resend), it) }
+        MsgAction(R.drawable.ic_line_share, stringResource(R.string.share), a.onShare)
+        if (!user) a.onRegenerate?.let { MsgAction(R.drawable.ic_line_regenerate, stringResource(R.string.regenerate), it) }
+        MsgAction(R.drawable.ic_line_select, stringResource(R.string.select), a.onSelect)
+    }
+}
+
+@Composable
+private fun MsgAction(icon: Int, description: String, onClick: () -> Unit) {
+    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
+    Box(Modifier.size(30.dp).clip(CircleShape).clickable { haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove); onClick() },
+        contentAlignment = Alignment.Center) {
+        Icon(painterResource(icon), description, Modifier.size(15.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f))
+    }
+}
+
+/** In selection mode: a round check at the start of each selectable message; taps anywhere on the row toggle it. */
+@Composable
+private fun SelectableRow(selecting: Boolean, selectable: Boolean, checked: Boolean, onToggle: () -> Unit, content: @Composable () -> Unit) {
+    if (!selecting) { content(); return }
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(if (checked) MaterialTheme.colorScheme.primary.copy(alpha = 0.08f) else Color.Transparent),
+        verticalAlignment = Alignment.Top) {
+        Box(Modifier.padding(top = 6.dp, end = 8.dp).size(22.dp), contentAlignment = Alignment.Center) {
+            if (selectable) SelectDot(checked)
+        }
+        Box(Modifier.weight(1f)) {
+            content()
+            if (selectable) Box(Modifier.matchParentSize().clickable(onClick = onToggle))
+        }
+    }
+}
+
+@Composable
+private fun SelectDot(checked: Boolean) {
+    val cs = MaterialTheme.colorScheme
+    Box(Modifier.size(20.dp).clip(CircleShape).background(if (checked) cs.primary else Color.Transparent)
+        .border(1.5.dp, if (checked) cs.primary else cs.onSurfaceVariant, CircleShape), contentAlignment = Alignment.Center) {
+        if (checked) Icon(painterResource(R.drawable.ic_line_check), null, Modifier.size(13.dp), tint = cs.onPrimary)
+    }
+}
+
+/** Top bar while selecting: close, "N selected", select all. */
+@Composable
+private fun SelectionBar(count: Int, all: Boolean, onClose: () -> Unit, onToggleAll: () -> Unit) {
+    Row(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        GlassIconButton(painterResource(R.drawable.ic_line_close), stringResource(R.string.close), onClose, size = 38.dp)
+        Text(stringResource(R.string.n_selected, count), style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f).padding(horizontal = 12.dp))
+        Row(Modifier.clip(CircleShape).clickable(onClick = onToggleAll).padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            SelectDot(all)
+            Spacer(Modifier.width(8.dp))
+            Text(stringResource(R.string.select_all), style = MaterialTheme.typography.labelLarge)
+        }
+    }
+}
+
+/** Bottom bar while selecting: copy and share the selected messages. */
+@Composable
+private fun SelectionActions(enabled: Boolean, onCopy: () -> Unit, onShare: () -> Unit) {
+    val g = LocalGlass.current
+    Row(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 12.dp, vertical = 8.dp)
+        .clip(RoundedCornerShape(24.dp)).background(if (g.dark) Color(0xF01B1D29) else Color(0xF7FFFFFF)).border(1.dp, g.stroke, RoundedCornerShape(24.dp))
+        .padding(10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        PillButton(stringResource(R.string.copy), onCopy, Modifier.weight(1f), style = PillStyle.PRIMARY, enabled = enabled)
+        PillButton(stringResource(R.string.share), onShare, Modifier.weight(1f), enabled = enabled)
     }
 }
 

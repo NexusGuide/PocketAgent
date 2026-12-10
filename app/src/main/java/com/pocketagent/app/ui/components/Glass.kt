@@ -73,7 +73,7 @@ fun AppBackground(modifier: Modifier = Modifier, content: @Composable BoxScope.(
 // ============================================================ surfaces
 
 @Composable
-fun GlassCard(modifier: Modifier = Modifier, radius: Dp = 24.dp, onClick: (() -> Unit)? = null, padding: PaddingValues = PaddingValues(0.dp), content: @Composable ColumnScope.() -> Unit) {
+fun GlassCard(modifier: Modifier = Modifier, radius: Dp = 20.dp, onClick: (() -> Unit)? = null, padding: PaddingValues = PaddingValues(0.dp), content: @Composable ColumnScope.() -> Unit) {
     val g = LocalGlass.current
     val shape = RoundedCornerShape(radius)
     val src = remember { MutableInteractionSource() }
@@ -92,14 +92,14 @@ fun GlassCard(modifier: Modifier = Modifier, radius: Dp = 24.dp, onClick: (() ->
 @Composable
 fun GlassGroup(modifier: Modifier = Modifier, title: String? = null, content: @Composable ColumnScope.() -> Unit) {
     Column(modifier.fillMaxWidth()) {
-        if (title != null) Text(title, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 8.dp, top = 4.dp))
+        if (title != null) Text(title, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = 18.dp, end = 18.dp, bottom = 6.dp, top = 4.dp))
         GlassCard(Modifier.fillMaxWidth(), content = content)
     }
 }
 
 @Composable
-fun GroupDivider() { HorizontalDivider(Modifier.padding(start = 64.dp, end = 20.dp), thickness = 0.8.dp, color = LocalGlass.current.divider) }
+fun GroupDivider() { HorizontalDivider(Modifier.padding(start = 58.dp, end = 16.dp), thickness = 0.8.dp, color = LocalGlass.current.divider) }
 
 /** Leading icon tile (tinted rounded square). */
 @Composable
@@ -107,7 +107,8 @@ fun IconTile(icon: ImageVector? = null, painter: Painter? = null, emoji: String?
     Box(Modifier.size(size).clip(RoundedCornerShape(size * 0.32f)).background(if (brand) Color.White.copy(alpha = if (LocalGlass.current.dark) 0.92f else 1f) else tint.copy(alpha = 0.16f)),
         contentAlignment = Alignment.Center) {
         when {
-            painter != null -> Image(painter, null, Modifier.size(size * 0.62f))
+            painter != null && brand -> Image(painter, null, Modifier.size(size * 0.62f))
+            painter != null -> Icon(painter, null, tint = tint, modifier = Modifier.size(size * 0.55f))
             icon != null -> Icon(icon, null, tint = tint, modifier = Modifier.size(size * 0.56f))
             emoji != null -> Text(emoji, fontSize = (size.value * 0.48f).sp)
         }
@@ -116,21 +117,26 @@ fun IconTile(icon: ImageVector? = null, painter: Painter? = null, emoji: String?
 
 @Composable
 fun SettingRow(title: String, subtitle: String? = null, icon: ImageVector? = null, painter: Painter? = null, emoji: String? = null, tint: Color = MaterialTheme.colorScheme.primary,
-               brand: Boolean = false, onClick: (() -> Unit)? = null, trailing: (@Composable () -> Unit)? = { Chevron() }) {
+               brand: Boolean = false, onClick: (() -> Unit)? = null, value: String? = null, trailing: (@Composable () -> Unit)? = { Chevron() }) {
     val haptic = LocalHapticFeedback.current
     Row(Modifier.fillMaxWidth().then(if (onClick != null) Modifier.clickable { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); onClick() } else Modifier)
-        .padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-        if (icon != null || painter != null || emoji != null) { IconTile(icon, painter, emoji, tint, brand = brand); Spacer(Modifier.width(14.dp)) }
+        .padding(horizontal = 14.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (icon != null || painter != null || emoji != null) { IconTile(icon, painter, emoji, tint, size = 32.dp, brand = brand); Spacer(Modifier.width(12.dp)) }
         Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Medium), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(title, style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium), maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (!subtitle.isNullOrBlank()) Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
-        if (trailing != null) { Spacer(Modifier.width(8.dp)); trailing() }
+        if (value != null) {
+            Spacer(Modifier.width(8.dp))
+            Text(value, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 150.dp))
+        }
+        if (trailing != null) { Spacer(Modifier.width(6.dp)); trailing() }
     }
 }
 
 @Composable
-fun Chevron() = Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(22.dp))
+fun Chevron() = Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f), modifier = Modifier.size(20.dp))
 
 @Composable
 fun SwitchRow(title: String, subtitle: String?, checked: Boolean, icon: ImageVector? = null, emoji: String? = null, onChange: (Boolean) -> Unit) {
@@ -162,10 +168,10 @@ fun PillButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier,
     val fg = when (style) { PillStyle.PRIMARY -> cs.onPrimary; PillStyle.DANGER -> cs.error; else -> cs.onSurface }
     Row(modifier.scale(sc).clip(CircleShape).background(bg).then(if (style == PillStyle.GHOST || style == PillStyle.TONAL) Modifier.border(1.dp, g.stroke, CircleShape) else Modifier)
         .clickable(src, LocalIndication.current, enabled = enabled) { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); onClick() }
-        .padding(horizontal = if (small) 14.dp else 20.dp, vertical = if (small) 7.dp else 12.dp)
+        .padding(horizontal = if (small) 12.dp else 16.dp, vertical = if (small) 5.dp else 9.dp)
         .then(if (!enabled) Modifier.background(Color.Transparent) else Modifier),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
-        if (icon != null) { Icon(icon, null, tint = fg.copy(alpha = if (enabled) 1f else 0.4f), modifier = Modifier.size(if (small) 16.dp else 18.dp)); Spacer(Modifier.width(6.dp)) }
+        if (icon != null) { Icon(icon, null, tint = fg.copy(alpha = if (enabled) 1f else 0.4f), modifier = Modifier.size(if (small) 15.dp else 17.dp)); Spacer(Modifier.width(6.dp)) }
         Text(text, color = fg.copy(alpha = if (enabled) 1f else 0.4f), style = if (small) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge, maxLines = 1)
     }
 }
@@ -186,7 +192,7 @@ fun SegmentedPill(options: List<String>, selected: Int, onSelect: (Int) -> Unit,
             options.forEachIndexed { i, o ->
                 val sel = i == selected
                 val c by animateColorAsState(if (sel) (if (g.dark) Color(0xFF111219) else Color.White) else MaterialTheme.colorScheme.onSurface, label = "segc")
-                Box(Modifier.weight(1f).clip(CircleShape).clickable { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); onSelect(i) }.padding(vertical = 11.dp), contentAlignment = Alignment.Center) {
+                Box(Modifier.weight(1f).clip(CircleShape).clickable { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); onSelect(i) }.padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
                     Text(o, color = c, style = MaterialTheme.typography.labelLarge, maxLines = 1)
                 }
             }
@@ -202,12 +208,12 @@ private fun Modifier.offsetStart(x: Dp): Modifier = this.then(Modifier.padding(s
 fun SearchPill(value: String, onChange: (String) -> Unit, placeholder: String, modifier: Modifier = Modifier) {
     val g = LocalGlass.current
     Row(modifier.shadow8().clip(CircleShape).background(if (g.dark) Color(0xF01B1D29) else Color(0xF7FFFFFF)).border(1.dp, g.stroke, CircleShape)
-        .padding(horizontal = 18.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-        Icon(Icons.Default.Search, null, tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(22.dp))
-        Spacer(Modifier.width(12.dp))
+        .padding(horizontal = 16.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
+        Icon(Icons.Default.Search, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
+        Spacer(Modifier.width(10.dp))
         Box(Modifier.weight(1f)) {
-            if (value.isEmpty()) Text(placeholder, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyLarge)
-            BasicTextField(value, onChange, singleLine = true, textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
+            if (value.isEmpty()) Text(placeholder, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium, maxLines = 1)
+            BasicTextField(value, onChange, singleLine = true, textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
                 cursorBrush = SolidColor(MaterialTheme.colorScheme.primary), modifier = Modifier.fillMaxWidth())
         }
         AnimatedVisibility(value.isNotEmpty()) { Icon(Icons.Default.Close, null, Modifier.size(20.dp).clip(CircleShape).clickable { onChange("") }) }
@@ -221,14 +227,14 @@ private fun Modifier.shadow8(): Modifier = this.shadow(18.dp, CircleShape, clip 
 fun PillNav(tabs: List<String>, selected: Int, onSelect: (Int) -> Unit, modifier: Modifier = Modifier) {
     val g = LocalGlass.current
     val haptic = LocalHapticFeedback.current
-    Row(modifier.clip(CircleShape).background(if (g.dark) Color(0xE61B1D29) else Color(0xF2FFFFFF)).border(1.dp, g.stroke, CircleShape).padding(5.dp),
+    Row(modifier.clip(CircleShape).background(if (g.dark) Color(0xE61B1D29) else Color(0xF2FFFFFF)).border(1.dp, g.stroke, CircleShape).padding(4.dp),
         verticalAlignment = Alignment.CenterVertically) {
         tabs.forEachIndexed { i, t ->
             val sel = i == selected
             val bg by animateColorAsState(if (sel) MaterialTheme.colorScheme.primary.copy(alpha = if (g.dark) 0.24f else 0.14f) else Color.Transparent, label = "nav")
             val fg by animateColorAsState(if (sel) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant, label = "navf")
             Box(Modifier.clip(CircleShape).background(bg).clickable { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); onSelect(i) }
-                .padding(horizontal = 18.dp, vertical = 10.dp), contentAlignment = Alignment.Center) {
+                .padding(horizontal = 16.dp, vertical = 7.dp), contentAlignment = Alignment.Center) {
                 Text(t, color = fg, style = MaterialTheme.typography.labelLarge.copy(fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Medium))
             }
         }
@@ -236,32 +242,42 @@ fun PillNav(tabs: List<String>, selected: Int, onSelect: (Int) -> Unit, modifier
 }
 
 @Composable
-fun Avatar(initials: String, size: Dp = 46.dp, onClick: () -> Unit) {
+fun Avatar(initials: String, size: Dp = 40.dp, onClick: () -> Unit) {
     val g = LocalGlass.current
     val haptic = LocalHapticFeedback.current
     Box(Modifier.size(size).clip(CircleShape).background(Brush.linearGradient(listOf(g.accent.primary, g.accent.tertiary)))
-        .border(2.dp, Color.White.copy(alpha = 0.25f), CircleShape).clickable { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); onClick() },
+        .border(1.5.dp, Color.White.copy(alpha = 0.25f), CircleShape).clickable { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); onClick() },
         contentAlignment = Alignment.Center) {
-        Text(initials.take(2).uppercase(), color = Color.White, style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold))
+        Text(initials.take(2).uppercase(), color = Color.White, style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold, fontSize = (size.value * 0.36f).sp))
     }
 }
 
 /** Round frosted icon button (back etc). */
 @Composable
-fun GlassIconButton(icon: ImageVector, contentDescription: String?, onClick: () -> Unit, modifier: Modifier = Modifier, size: Dp = 44.dp) {
+fun GlassIconButton(icon: ImageVector, contentDescription: String?, onClick: () -> Unit, modifier: Modifier = Modifier, size: Dp = 40.dp) {
     val g = LocalGlass.current
     Box(modifier.size(size).clip(CircleShape).background(g.cardStrong).border(1.dp, g.stroke, CircleShape).clickable(onClick = onClick), contentAlignment = Alignment.Center) {
-        Icon(icon, contentDescription, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.onSurface)
+        Icon(icon, contentDescription, Modifier.size(size * 0.48f), tint = MaterialTheme.colorScheme.onSurface)
+    }
+}
+
+/** Round frosted button with a painter icon (line icons from res/drawable). */
+@Composable
+fun GlassIconButton(painter: Painter, contentDescription: String?, onClick: () -> Unit, modifier: Modifier = Modifier, size: Dp = 40.dp, frosted: Boolean = true) {
+    val g = LocalGlass.current
+    Box(modifier.size(size).clip(CircleShape).then(if (frosted) Modifier.background(g.cardStrong).border(1.dp, g.stroke, CircleShape) else Modifier)
+        .clickable(onClick = onClick), contentAlignment = Alignment.Center) {
+        Icon(painter, contentDescription, Modifier.size(size * 0.5f), tint = MaterialTheme.colorScheme.onSurface)
     }
 }
 
 /** Header used by redesigned screens: frosted round back button, centered title, actions. */
 @Composable
 fun GlassHeader(title: String, onBack: (() -> Unit)?, subtitle: String? = null, actions: @Composable RowScope.() -> Unit = {}) {
-    Box(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 16.dp, vertical = 10.dp)) {
+    Box(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 14.dp, vertical = 8.dp)) {
         if (onBack != null) GlassIconButton(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back), onBack, Modifier.align(Alignment.CenterStart))
         Column(Modifier.align(Alignment.Center).padding(horizontal = 60.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(title, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (subtitle != null) Text(subtitle, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
         }
         Row(Modifier.align(Alignment.CenterEnd), verticalAlignment = Alignment.CenterVertically, content = actions)
@@ -297,7 +313,7 @@ fun EmptyState(emoji: String, title: String, body: String, modifier: Modifier = 
 
 @Composable
 fun SectionLabel(text: String, modifier: Modifier = Modifier) {
-    Text(text, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = modifier.padding(start = 6.dp, top = 8.dp, bottom = 6.dp))
+    Text(text, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = modifier.padding(start = 6.dp, top = 8.dp, bottom = 6.dp))
 }
 
 /** Small status dot + label. */

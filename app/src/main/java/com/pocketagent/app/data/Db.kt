@@ -19,6 +19,7 @@ data class ChatEntity(
     val updatedAt: Long = System.currentTimeMillis(),
     @ColumnInfo(defaultValue = "0") val background: Boolean = false,   // queued background task
     val taskState: String? = null,         // queued | running | done | failed | stopped
+    @ColumnInfo(defaultValue = "0") val pinned: Boolean = false,       // v1.2: pinned in the drawer
 )
 
 @Entity(
@@ -109,6 +110,20 @@ interface ChatDao {
     @Query("SELECT * FROM chats WHERE projectName = :project ORDER BY updatedAt DESC LIMIT 1")
     suspend fun latestChat(project: String): ChatEntity?
 
+    @Query("SELECT * FROM chats WHERE projectName != :general AND background = 0 ORDER BY updatedAt DESC LIMIT 1")
+    suspend fun latestProjectChat(general: String): ChatEntity?
+
+    @Query("UPDATE chats SET pinned = :pinned WHERE id = :id")
+    suspend fun setPinned(id: Long, pinned: Boolean)
+
+    @Query("UPDATE chats SET projectName = :project, updatedAt = :now WHERE id = :id")
+    suspend fun moveToProject(id: Long, project: String, now: Long = System.currentTimeMillis())
+
+    /** Chats of [project] whose title or user/assistant message text contains the LIKE pattern [pattern] (escape char '\\'). */
+    @Query("SELECT * FROM chats WHERE projectName = :project AND (title LIKE :pattern ESCAPE '\\' OR id IN " +
+        "(SELECT chatId FROM messages WHERE role IN ('user','assistant') AND content LIKE :pattern ESCAPE '\\')) ORDER BY updatedAt DESC")
+    fun searchChats(project: String, pattern: String): Flow<List<ChatEntity>>
+
     @Query("DELETE FROM messages WHERE chatId = :chatId AND id > :afterId")
     suspend fun deleteMessagesAfter(chatId: Long, afterId: Long)
 
@@ -120,7 +135,7 @@ interface ChatDao {
     @Query("DELETE FROM terminal WHERE projectName = :project") suspend fun clearTerminal(project: String)
 }
 
-@Database(entities = [ChatEntity::class, MessageEntity::class, TerminalEntry::class], version = 2, exportSchema = true)
+@Database(entities = [ChatEntity::class, MessageEntity::class, TerminalEntry::class], version = 3, exportSchema = true)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun chatDao(): ChatDao
     companion object {
@@ -136,10 +151,19 @@ abstract class AppDatabase : RoomDatabase() {
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_terminal_projectName` ON `terminal` (`projectName`)")
             }
         }
+        /** v1.1 → v1.2: chats.pinned. SQL mirrors schemas/3.json (checked by MigrationTest). */
+        val MIGRATION_2_3_SQL = listOf("ALTER TABLE `chats` ADD COLUMN `pinned` INTEGER NOT NULL DEFAULT 0")
+        val MIGRATION_2_3 = object : androidx.room.migration.Migration(2, 3) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) { MIGRATION_2_3_SQL.forEach { db.execSQL(it) } }
+        }
+
+        /** Escapes a user search term for a LIKE pattern with ESCAPE '\\' and wraps it in %…%. */
+        fun likePattern(term: String): String = "%" + term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+
         const val TERMINAL_SQL = "CREATE TABLE IF NOT EXISTS `terminal` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `projectName` TEXT NOT NULL, `command` TEXT NOT NULL, `cwd` TEXT NOT NULL, `stdout` TEXT NOT NULL, `stderr` TEXT NOT NULL, `exitCode` INTEGER, `error` TEXT, `source` TEXT NOT NULL, `running` INTEGER NOT NULL, `startedAt` INTEGER NOT NULL, `durationMs` INTEGER NOT NULL)"
 
         fun build(context: Context) = Room.databaseBuilder(context, AppDatabase::class.java, "pocketagent.db")
-            .addMigrations(MIGRATION_1_2)
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
             .fallbackToDestructiveMigrationOnDowngrade()
             .build()
     }

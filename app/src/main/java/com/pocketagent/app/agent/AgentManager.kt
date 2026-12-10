@@ -250,6 +250,27 @@ class AgentManager(
         }
     }
 
+    /** Drops the last answer (everything after the last user message) and runs the agent again for that message. */
+    fun regenerate(chatId: Long) {
+        if (isRunning(chatId)) return
+        start(chatId) {
+            val lastUser = dao.messages(chatId).lastOrNull { it.role == "user" } ?: return@start
+            dao.deleteMessagesAfter(chatId, lastUser.id)
+            runMain(chatId)
+        }
+    }
+
+    /** Edit & resend: removes user message [messageId] and everything after it, then sends [text] with the same attachments. */
+    fun editAndResend(messageId: Long, text: String) {
+        scope.launch {
+            val m = dao.message(messageId) ?: return@launch
+            if (m.role != "user" || isRunning(m.chatId) || text.isBlank()) return@launch
+            val atts = m.attachmentsJson?.let { runCatching { AppJson.decodeFromString(attSer, it) }.getOrNull() } ?: emptyList()
+            dao.deleteMessagesAfter(m.chatId, messageId - 1)
+            send(m.chatId, text.trim(), atts)
+        }
+    }
+
     private suspend fun makeCheckpoint(project: String, chatId: Long, msgId: Long) {
         status.update { it + (chatId to "checkpoint") }
         val ok = withContext(Dispatchers.IO) { runCatching { checkpoints.create(projects.dir(project), chatId, msgId) }.getOrDefault(false) }

@@ -45,7 +45,8 @@ import com.pocketagent.app.ui.components.*
 import com.pocketagent.app.ui.theme.Accents
 import com.pocketagent.app.ui.theme.LocalGlass
 
-private data class HubRow(val key: String, val title: String, val subtitle: String, val icon: androidx.compose.ui.graphics.vector.ImageVector, val tint: Color, val onClick: () -> Unit)
+private data class HubRow(val key: String, val title: String, val value: String?, val icon: Int, val tint: Color, val onClick: () -> Unit)
+private data class HubSection(val title: String, val rows: List<HubRow>)
 
 @Composable
 fun SettingsHubScreen(nav: NavController) {
@@ -53,70 +54,82 @@ fun SettingsHubScreen(nav: NavController) {
     val s by app.settings.state.collectAsStateWithLifecycle()
     val providers by app.secure.providers.collectAsStateWithLifecycle()
     val gh by app.secure.githubToken.collectAsStateWithLifecycle()
+    val mcp by app.secure.mcpServers.collectAsStateWithLifecycle()
     var query by remember { mutableStateOf("") }
     var langDialog by remember { mutableStateOf(false) }
+    var nameDialog by remember { mutableStateOf(false) }
     var about by remember { mutableStateOf(false) }
     val g = LocalGlass.current
     val cs = MaterialTheme.colorScheme
     val engine = remember(s.engine, s.termuxConnected) { app.exec.activeEngine() }
-    val name = s.gitAuthorName.ifBlank { app.secure.githubLogin ?: stringResource(R.string.app_name) }
+    val name = displayName()
     val langLabel = when (s.language) { "fa" -> "فارسی"; "en" -> "English"; else -> stringResource(R.string.lang_system) }
+    val themeLabel = stringResource(when (s.theme) { "light" -> R.string.theme_light; "system" -> R.string.theme_system; else -> R.string.theme_dark })
+    val green = Color(0xFF3DDC97); val amber = Color(0xFFFFC15E); val blue = Color(0xFF41B8FF); val pink = Color(0xFFFF8FB1); val violet = Color(0xFF8B9DFF)
 
-    val groups: List<List<HubRow>> = listOf(
-        listOf(
-            HubRow("providers", stringResource(R.string.providers_models), stringResource(R.string.n_connected, providers.size), Icons.Default.Star, g.accent.primary) { nav.navigate("providers") },
-            HubRow("accounts", stringResource(R.string.accounts_connections), (if (gh != null) "GitHub · " else "") + stringResource(R.string.accounts_sub), Icons.Default.Share, g.accent.secondary) { nav.navigate("accounts") },
+    val sections = listOf(
+        HubSection(stringResource(R.string.sec_profile), listOf(
+            HubRow("accounts", stringResource(R.string.accounts_connections), if (gh != null) (app.secure.githubLogin ?: "GitHub") else null, R.drawable.ic_line_user, g.accent.primary) { nav.navigate("accounts") },
+            HubRow("security", stringResource(R.string.security), stringResource(if (s.appLock) R.string.on else R.string.off), R.drawable.ic_line_shield, green) { nav.navigate("security") },
+            HubRow("secrets", stringResource(R.string.secrets), null, R.drawable.ic_line_lock, violet) { nav.navigate("secrets") },
+        )),
+        HubSection(stringResource(R.string.sec_ai), listOf(
+            HubRow("providers", stringResource(R.string.providers_models), providers.size.toString(), R.drawable.ic_line_sparkles, g.accent.primary) { nav.navigate("providers") },
+            HubRow("agent", stringResource(R.string.agent_editor), null, R.drawable.ic_line_sliders, g.accent.secondary) { nav.navigate("settings/advanced") },
+            HubRow("skills", stringResource(R.string.skills), null, R.drawable.ic_line_zap, g.accent.tertiary) { nav.navigate("skills") },
+            HubRow("memory", stringResource(R.string.memory), null, R.drawable.ic_line_bookmark, pink) { nav.navigate("memory") },
+            HubRow("rules", stringResource(R.string.rules), null, R.drawable.ic_line_plan, amber) { nav.navigate("rules") },
+        )),
+        HubSection(stringResource(R.string.sec_app), listOf(
+            HubRow("language", stringResource(R.string.language), langLabel, R.drawable.ic_line_globe, blue) { langDialog = true },
+            HubRow("appearance", stringResource(R.string.appearance), themeLabel, R.drawable.ic_line_sun, g.accent.secondary) { nav.navigate("appearance") },
+            HubRow("font", stringResource(R.string.font_size), "${(s.fontScale * 100).toInt()}%", R.drawable.ic_line_type, g.accent.primary) { nav.navigate("appearance") },
+        )),
+        HubSection(stringResource(R.string.sec_connections), listOf(
+            HubRow("github", "GitHub", if (gh != null) stringResource(R.string.connected) else null, R.drawable.ic_line_code, cs.onSurface) { nav.navigate("github") },
+            HubRow("mcp", stringResource(R.string.mcp_servers), mcp.size.toString(), R.drawable.ic_line_plug, g.accent.secondary) { nav.navigate("mcp") },
             HubRow("execution", stringResource(R.string.execution), when (engine) { com.pocketagent.app.exec.EngineKind.TERMUX -> "Termux"; com.pocketagent.app.exec.EngineKind.BUILTIN -> stringResource(R.string.engine_builtin); null -> stringResource(R.string.not_set_up) },
-                Icons.Default.PlayArrow, Color(0xFF3DDC97)) { nav.navigate("execution") },
-        ),
-        listOf(
-            HubRow("skills", stringResource(R.string.skills), stringResource(R.string.skills_sub), Icons.Default.Build, g.accent.tertiary) { nav.navigate("skills") },
-            HubRow("memory", stringResource(R.string.memory), stringResource(R.string.memory_sub), Icons.Default.Favorite, Color(0xFFFF8FB1)) { nav.navigate("memory") },
-            HubRow("rules", stringResource(R.string.rules), stringResource(R.string.rules_sub), Icons.AutoMirrored.Filled.List, Color(0xFFFFC15E)) { nav.navigate("rules") },
-            HubRow("secrets", stringResource(R.string.secrets), stringResource(R.string.secrets_sub), Icons.Default.Lock, Color(0xFF8B9DFF)) { nav.navigate("secrets") },
-            HubRow("agent", stringResource(R.string.agent_editor), stringResource(R.string.agent_editor_sub), Icons.Default.Settings, g.accent.primary) { nav.navigate("settings/advanced") },
-        ),
-        listOf(
-            HubRow("appearance", stringResource(R.string.appearance), stringResource(R.string.appearance_sub), Icons.Default.Face, g.accent.secondary) { nav.navigate("appearance") },
-            HubRow("language", stringResource(R.string.language), langLabel, Icons.Default.Info, Color(0xFF41B8FF)) { langDialog = true },
-            HubRow("security", stringResource(R.string.security), stringResource(if (s.appLock) R.string.app_lock_on else R.string.app_lock_off), Icons.Default.Lock, Color(0xFF3DDC97)) { nav.navigate("security") },
-        ),
-        listOf(
-            HubRow("crash", stringResource(R.string.crash_logs), (app.crashDir.listFiles()?.size ?: 0).toString(), Icons.Default.Warning, cs.error) { nav.navigate("crashes") },
-            HubRow("about", stringResource(R.string.about), "v" + BuildConfig.VERSION_NAME, Icons.Default.Info, cs.onSurfaceVariant) { about = true },
-        ),
+                R.drawable.ic_line_terminal, green) { nav.navigate("execution") },
+        )),
+        HubSection(stringResource(R.string.sec_about), listOf(
+            HubRow("about", stringResource(R.string.about), "v" + BuildConfig.VERSION_NAME, R.drawable.ic_line_info, cs.onSurfaceVariant) { about = true },
+            HubRow("crash", stringResource(R.string.crash_logs), (app.crashDir.listFiles()?.size ?: 0).toString(), R.drawable.ic_line_alert, cs.error) { nav.navigate("crashes") },
+        )),
     )
 
     Box(Modifier.fillMaxSize()) {
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 110.dp)) {
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 96.dp)) {
             GlassHeader(stringResource(R.string.settings), onBack = { nav.popBackStack() })
-            // identity header
-            GlassCard(Modifier.padding(horizontal = 16.dp, vertical = 8.dp).fillMaxWidth(), padding = PaddingValues(18.dp)) {
+            // profile card: avatar, name (tap to edit), app/version line
+            if (query.isBlank()) GlassCard(Modifier.padding(horizontal = 16.dp, vertical = 6.dp).fillMaxWidth(), radius = 20.dp, onClick = { nameDialog = true },
+                padding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.size(58.dp).clip(RoundedCornerShape(20.dp)), contentAlignment = Alignment.Center) {
-                        androidx.compose.foundation.Image(painterResource(R.drawable.ic_launcher_background), null, Modifier.fillMaxSize())
-                        androidx.compose.foundation.Image(painterResource(R.drawable.ic_launcher_foreground), null, Modifier.fillMaxSize())
-                    }
-                    Spacer(Modifier.width(14.dp))
+                    Avatar(userInitials(), size = 46.dp) { nameDialog = true }
+                    Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
-                        Text(name, style = MaterialTheme.typography.titleLarge)
-                        Text(stringResource(R.string.app_name) + " " + BuildConfig.VERSION_NAME + " · " + stringResource(R.string.on_device_keys), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                        Text(name ?: stringResource(R.string.set_your_name), style = MaterialTheme.typography.titleMedium, maxLines = 1)
+                        Text(stringResource(R.string.app_name) + " " + BuildConfig.VERSION_NAME + " · " + stringResource(R.string.on_device_keys), style = MaterialTheme.typography.bodySmall,
+                            color = cs.onSurfaceVariant, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                     }
+                    Chevron()
                 }
             }
-            groups.forEach { grp ->
-                val rows = grp.filter { query.isBlank() || it.title.contains(query, true) || it.subtitle.contains(query, true) }
-                if (rows.isNotEmpty()) GlassCard(Modifier.padding(horizontal = 16.dp, vertical = 8.dp).fillMaxWidth()) {
+            sections.forEach { sec ->
+                val rows = sec.rows.filter { query.isBlank() || it.title.contains(query, true) || (it.value?.contains(query, true) == true) || sec.title.contains(query, true) }
+                if (rows.isNotEmpty()) GlassGroup(Modifier.padding(horizontal = 16.dp).padding(top = 12.dp), title = sec.title) {
                     rows.forEachIndexed { i, r ->
                         if (i > 0) GroupDivider()
-                        SettingRow(r.title, r.subtitle, icon = r.icon, tint = r.tint, onClick = r.onClick)
+                        SettingRow(r.title, painter = painterResource(r.icon), tint = r.tint, onClick = r.onClick, value = r.value)
                     }
                 }
             }
         }
         SearchPill(query, { query = it }, stringResource(R.string.search_settings),
-            Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(horizontal = 24.dp, vertical = 14.dp).fillMaxWidth())
+            Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(horizontal = 24.dp, vertical = 12.dp).fillMaxWidth())
     }
+
+    if (nameDialog) TextInputDialog(stringResource(R.string.your_name), stringResource(R.string.name), s.gitAuthorName, stringResource(R.string.save),
+        onConfirm = { v -> nameDialog = false; app.settings.update { it.copy(gitAuthorName = v) } }, onDismiss = { nameDialog = false })
 
     if (langDialog) AlertDialog(onDismissRequest = { langDialog = false }, title = { Text(stringResource(R.string.language)) }, text = {
         Column {
