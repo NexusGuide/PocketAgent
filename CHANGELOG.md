@@ -1,5 +1,17 @@
 # Changelog
 
+## v1.3.3 (versionCode 8) — 2026-12-11
+Installs over v1.3.2 (same package, same signing key). No database change.
+
+- **GitHub: no more sign-in requests when an account is connected** — root causes fixed:
+  1. `request_connection(kind=github)` never looked at the saved account, and the prompt told the model to call it whenever a task needed "a GitHub login", so it asked before push/PR although @account was connected. Now the saved token is checked first (GET /user + scopes, refresh of expiring tokens) and the tool answers at once: "✓ Connected to GitHub as @login with repo scope — proceed … do NOT call request_connection again". The per-turn context also states the connection (CONNECTED as @login / NOT connected).
+  2. The browser sign-in (device flow) polled inside the sheet's composition: leaving for the browser, a configuration change, closing the sheet or the chat list recycling the card cancelled the poll, so GitHub's approval was never picked up and the card stayed pending. The poll now runs in the app's scope (`DeviceFlowSessions`) and hands the token straight to the waiting request.
+  3. A sign-in that finished after its card stopped waiting was thrown away ("already cancelled"); it is now saved anyway. Every successful connect (card, sheet, «Use @login», Settings → GitHub) completes all waiting GitHub requests with the success text, so the run continues by itself; Settings → GitHub now saves accounts through the same path (scopes, refresh token, expiry).
+  4. A push/PR auth failure sent the agent back to request_connection in a loop. git_push / github_create_pr use the stored token directly; an auth-looking failure re-checks the token and the repo permission and tells the agent either "sign-in problem → request_connection" or "token is valid, signing in again will not help (no write access / protected branch / org approval)".
+  - Fine-grained tokens (no classic scopes header) are judged by a repository permission check (`GET /repos → permissions.push`), never as "missing repo"; a pasted classic token without `repo` is refused with the reason. The pending card shows why it asks, plus one-tap «Use @login».
+- **Permissions (Settings → Permissions)** — Auto (default; existing installs migrated once), Ask for everything, Full auto (with warning). Auto asks only for installs, deletes / destructive git, push / PR / GitHub writes, writes outside the project, secrets and sending data out; per-kind toggles. Approval cards say why they ask and offer «همیشه برای این نوع اجازه بده» / «اجازه برای این چت». Automatic edits appear during the run as a collapsed "Changed files" card (+N −M, tap a file for its diff; undo via checkpoints).
+- Tests: GithubConnectTest (valid token, 401 + refresh, 401 without refresh, missing scope, fine-grained, no account, offline, expiry refresh, full pending → saved → resolved → short-circuit flow, push-failure texts), PermissionsTest (installs, deletes, push/force, secrets, outside project, cd tracking, safe commands, modes, migration, MCP).
+
 ## v1.3.2 (versionCode 7) — 2026-12-11
 Installs over v1.3.1 (same package, same signing key). No database change. Device-feedback release.
 

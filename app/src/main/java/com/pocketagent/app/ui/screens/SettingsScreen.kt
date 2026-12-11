@@ -33,20 +33,8 @@ fun AdvancedSettingsScreen(nav: NavController) {
     Scaffold(topBar = { PaTopBar(title = { Text(stringResource(R.string.agent_editor)) }, navigationIcon = { BackButton { nav.popBackStack() } }) }) { pad ->
         Column(Modifier.padding(pad).fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Section(stringResource(R.string.agent))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text(stringResource(R.string.auto_approve))
-                    Text(stringResource(R.string.auto_approve_desc), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                Switch(s.autoApprove, { v -> app.settings.update { it.copy(autoApprove = v) } })
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text(stringResource(R.string.auto_approve_commands))
-                    Text(stringResource(R.string.auto_approve_commands_desc), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                Switch(s.autoApproveCommands, { v -> app.settings.update { it.copy(autoApproveCommands = v) } })
-            }
+            // v1.3.3: approvals moved to Settings → Permissions
+            NavRow(stringResource(R.string.perm_settings_link)) { nav.navigate("permissions") }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text(stringResource(R.string.step_details))

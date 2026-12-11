@@ -56,6 +56,7 @@ fun AppRoot(openChat: Long? = null, onOpened: () -> Unit = {}) {
         }
         composable("home") { MainScreen(nav) }
         composable("settings/advanced") { AdvancedSettingsScreen(nav) }
+        composable("permissions") { PermissionsScreen(nav) }
         composable("accounts") { AccountsScreen(nav) }
         composable("appearance") { AppearanceScreen(nav) }
         composable("security") { SecurityScreen(nav) }

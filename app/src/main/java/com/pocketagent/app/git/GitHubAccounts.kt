@@ -12,6 +12,12 @@ data class GitHubAccount(
     val email: String? = null,          // public email from /user (null when private)
     val via: String = "token",          // token | device
     val addedAt: Long = 0,
+    // v1.3.3: OAuth scopes GitHub reported for the token (X-OAuth-Scopes; null = unknown, e.g. fine-grained tokens),
+    // refresh token + expiry for expiring user tokens (0 = never expires), last successful check
+    val scopes: String? = null,
+    val refreshToken: String? = null,
+    val expiresAt: Long = 0,
+    val checkedAt: Long = 0,
 ) {
     /** Commit identity: display name (or login) and the public email, else the GitHub noreply address. */
     fun identity(): Pair<String, String> = (name?.ifBlank { null } ?: login) to (email?.ifBlank { null } ?: GitHubAccounts.noreplyEmail(id, login))

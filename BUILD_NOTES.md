@@ -140,3 +140,11 @@ java -jar $BT/lib/apksigner.jar verify --verbose --print-certs dist/PocketAgent-
 - No Room schema change (still v4). Resume state lives in `filesDir/active_tasks.json`, dev-tools install state in `filesDir/tool_install.json`.
 - New permission `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` (asked with an explanation in Settings → Background work).
 - Plurals live in `res/values*/plurals.xml` (hand-written; `tools/gen_strings.py` only generates strings.xml).
+
+## v1.3.3 notes (2026-12-11)
+- versionCode 8 / 1.3.3, built from /workspace/work/pa-v12 branch v1.3/effort, tag v1.3.3 pre-release (draft PR #5 updated, not merged). 213 unit tests, lint 0 errors. Same keystore; cert SHA-256 980647895cd0…928a.
+- Build: `/workspace/tools/build-v12.sh testReleaseUnitTest lintRelease assembleRelease` (detached; /tmp/gbuild.status). Kill a stale fwd.py by PID (`ps aux | grep [f]wd.py`), not `pkill -f fwd.py` (that kills the calling shell).
+- Strings: add rows to /workspace/work/scratch/p56_strings.txt and run apply_strings.py (never gen_strings.py).
+- Kotlin raw-string gotcha: `"""\$HOME"""` is a template in a raw string (`\` is not an escape there) → write `${'$'}HOME`.
+- GitHub connection path: request_connection(github) → GithubRequests.preCheck (GithubAuthCheck: GET /user + X-OAuth-Scopes, refresh, fine-grained → GET /repos permissions.push) → card only with a reason (app_status). Any successful connect → AgentManager.onGithubConnected() completes waiting requests. Device flow polls in AgentManager.deviceFlows (app scope). Push/PR auth failures → GithubPushErrors.
+- Push: `git push origin v1.3/effort` from pa-v12 with the shell's github credentials provider (no token in the URL).

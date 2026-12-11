@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -29,6 +30,7 @@ import com.pocketagent.app.PocketAgentApp
 import com.pocketagent.app.R
 import com.pocketagent.app.agent.ConnectionKind
 import com.pocketagent.app.agent.ConnectionRequest
+import com.pocketagent.app.agent.ConnectionTexts
 import com.pocketagent.app.data.MessageEntity
 import com.pocketagent.app.git.DeviceFlow
 import com.pocketagent.app.ui.screens.brandIcon
@@ -46,7 +48,11 @@ fun connectionIcon(kind: ConnectionKind): Int = when (kind) {
 @Composable
 fun ConnectionCard(m: MessageEntity) {
     val req = remember(m.toolArgs) { ConnectionRequest.parse(m.toolArgs).first } ?: return
-    var sheet by remember { mutableStateOf(false) }
+    var sheet by rememberSaveable(m.id) { mutableStateOf(false) }
+    val ghAccounts by PocketAgentApp.instance.secure.githubAccounts.collectAsStateWithLifecycle()
+    val scope = rememberCoroutineScope()
+    var busy by remember { mutableStateOf(false) }
+    var useError by remember { mutableStateOf<String?>(null) }
     val cs = MaterialTheme.colorScheme
     val title = if (req.kind == ConnectionKind.SECRET) stringResource(R.string.connect_secret_title, req.name ?: "")
         else stringResource(R.string.connect_title, if (req.kind == ConnectionKind.MCP) "MCP · ${req.name}" else req.kind.label)
@@ -67,13 +73,30 @@ fun ConnectionCard(m: MessageEntity) {
                 }
             }
             req.reason?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant) }
+            // v1.3.3: why the app shows this card although an account may be saved (token rejected, scope missing…)
+            if (m.changeStatus == "pending") req.status?.let { Text(stringResource(R.string.connect_status, it), style = MaterialTheme.typography.bodySmall, color = cs.error) }
+            if (m.changeStatus == "pending" && req.kind == ConnectionKind.GITHUB && ghAccounts.isNotEmpty()) {
+                FlowRowCompat {
+                    ghAccounts.forEach { a ->
+                        PillButton(stringResource(R.string.connect_use_account, a.login), {
+                            scope.launch {
+                                busy = true; useError = null
+                                val r = PocketAgentApp.instance.agent.useGithubAccountFor(m.id, a.login)
+                                busy = false
+                                if (!r.ok) useError = r.text
+                            }
+                        }, style = PillStyle.PRIMARY, small = true, enabled = !busy)
+                    }
+                }
+                useError?.let { Text(stringResource(R.string.connect_failed, it), color = cs.error, style = MaterialTheme.typography.bodySmall) }
+            }
             when (m.changeStatus) {
                 "pending" -> Row(verticalAlignment = Alignment.CenterVertically) {
                     PillButton(stringResource(R.string.connect_save_btn), { sheet = true }, style = PillStyle.PRIMARY, small = true)
                     Spacer(Modifier.width(6.dp))
                     PillButton(stringResource(R.string.cancel), { PocketAgentApp.instance.agent.cancelConnection(m.id) }, style = PillStyle.GHOST, small = true)
                 }
-                "saved" -> Text(m.content.removePrefix("✓ ").substringBefore(" Continue the task."), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                "saved" -> Text(ConnectionTexts.savedLine(m.content), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                 else -> {}
             }
         }
@@ -127,7 +150,9 @@ fun ConnectSheet(messageId: Long, req: ConnectionRequest, onDone: () -> Unit) {
                         }, small = true, enabled = !busy)
                     }
                 }
-                DeviceFlowPanel(enabled = !busy) { token -> submit(token, "device") }
+                DeviceFlowPanel("conn:$messageId", enabled = !busy, onSuccess = onDone) { token ->
+                    app.agent.submitConnection(messageId, token, "device").let { if (it.ok) null else it.text }
+                }
                 Text(stringResource(R.string.connect_or_token), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.outline)
             } else req.kind.provider?.keyUrl?.takeIf { it.isNotBlank() }?.let { url ->
                 TextButton(onClick = { openUrl(context, url) }, contentPadding = PaddingValues(0.dp)) { Text(stringResource(R.string.get_api_key)) }
@@ -178,41 +203,30 @@ private fun copy(context: Context, text: String) {
 
 /**
  * "Sign in with GitHub" through the browser (OAuth Device Flow): shows the user code with a copy button,
- * opens github.com/login/device, polls until the user approves, then hands the token to [onToken].
- * Leaving the screen cancels polling.
+ * opens github.com/login/device and waits until the user approves. v1.3.3: the wait runs in the app's scope
+ * ([com.pocketagent.app.git.DeviceFlowSessions], keyed by [key]), so leaving for the browser, a configuration change or
+ * closing the sheet no longer loses the approval; [onToken] (app-scoped: no UI state inside) saves the token and returns
+ * an error text or null, then [onSuccess] runs if this panel is still on screen.
  */
 @Composable
-fun DeviceFlowPanel(enabled: Boolean = true, onToken: (String) -> Unit) {
+fun DeviceFlowPanel(key: String, enabled: Boolean = true, onSuccess: () -> Unit = {}, onToken: suspend (String) -> String?) {
     val context = LocalContext.current
-    var code by remember { mutableStateOf<DeviceFlow.Code?>(null) }
-    var running by remember { mutableStateOf(false) }
-    var attempt by remember { mutableIntStateOf(0) }
-    var error by remember { mutableStateOf<String?>(null) }
+    val sessions = PocketAgentApp.instance.agent.deviceFlows
+    val states by sessions.states.collectAsStateWithLifecycle()
+    val st = states[key] ?: com.pocketagent.app.git.DeviceFlowSessions.State()
     val cs = MaterialTheme.colorScheme
-
-    LaunchedEffect(attempt) {
-        if (attempt == 0) return@LaunchedEffect
-        running = true; error = null; code = null
-        try {
-            val flow = DeviceFlow()
-            val c = flow.start()
-            code = c
-            copy(context, c.userCode)
-            openUrl(context, c.verificationUri)
-            val token = flow.await(c)
-            code = null
-            onToken(token)
-        } catch (e: kotlinx.coroutines.CancellationException) { throw e
-        } catch (e: Exception) { error = e.message ?: e.javaClass.simpleName; code = null }
-        running = false
-    }
+    LaunchedEffect(st.done) { if (st.done) { onSuccess(); sessions.cancel(key) } }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        val c = code
+        val c = st.code
         if (c == null) {
-            PillButton(stringResource(if (error != null) R.string.try_again else R.string.gh_signin_browser), { attempt++ },
-                style = PillStyle.PRIMARY, enabled = enabled && !running, modifier = Modifier.fillMaxWidth())
-            if (running) LinearProgressIndicator(Modifier.fillMaxWidth())
+            PillButton(stringResource(if (st.error != null) R.string.try_again else R.string.gh_signin_browser), {
+                val appCtx = context.applicationContext
+                sessions.start(key, onCode = { code ->
+                    android.os.Handler(android.os.Looper.getMainLooper()).post { runCatching { copy(appCtx, code.userCode); openUrl(context, code.verificationUri) } }
+                }, onToken = onToken)
+            }, style = PillStyle.PRIMARY, enabled = enabled && !st.running, modifier = Modifier.fillMaxWidth())
+            if (st.running) LinearProgressIndicator(Modifier.fillMaxWidth())
         } else {
             Text(stringResource(R.string.gh_device_code_hint), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
             Ltr {
@@ -230,6 +244,6 @@ fun DeviceFlowPanel(enabled: Boolean = true, onToken: (String) -> Unit) {
                 Text(stringResource(R.string.gh_waiting), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
             }
         }
-        error?.let { Text("⚠ $it", color = cs.error, style = MaterialTheme.typography.bodySmall) }
+        st.error?.let { Text("⚠ $it", color = cs.error, style = MaterialTheme.typography.bodySmall) }
     }
 }

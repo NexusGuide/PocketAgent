@@ -60,14 +60,11 @@ fun GitHubScreen(nav: NavController) {
     }
     LaunchedEffect(browse?.login) { if (browse != null) loadRepos() else repos = null }
 
-    /** Tests a token with /user and stores it as an account (the first one becomes the default). */
+    /** Tests a token with /user and stores it as an account (the first one becomes the default); waiting GitHub requests continue. */
     fun addAccount(t: String, via: String) = scope.launch {
         busy = true; error = null
-        try {
-            val u = GitHubApi(t.trim()).userInfo()
-            app.secure.upsertGithubAccount(GitHubAccount(u.login, t.trim(), u.id, u.name, u.email, via, System.currentTimeMillis()))
-            tokenInput = ""; adding = false; browseLogin = u.login
-        } catch (e: Exception) { error = com.pocketagent.app.agent.SecretRedactor.redact(e.message ?: e.javaClass.simpleName, listOf(t)) }
+        val r = app.agent.addGithubAccount(t, via)
+        if (r.ok) { tokenInput = ""; adding = false; browseLogin = r.text } else error = r.text
         busy = false
     }
 
@@ -123,7 +120,9 @@ fun GitHubScreen(nav: NavController) {
                 item {
                     GlassCard(Modifier.fillMaxWidth()) { Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(stringResource(R.string.github_signin_title), style = MaterialTheme.typography.titleMedium)
-                        DeviceFlowPanel(enabled = !busy) { t -> addAccount(t, "device") }
+                        DeviceFlowPanel("settings", enabled = !busy, onSuccess = { adding = false }) { t ->
+                            app.agent.addGithubAccount(t, "device").let { if (it.ok) null else it.text }
+                        }
                         Text(stringResource(R.string.connect_or_token), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.outline)
                         Text(stringResource(R.string.github_signin_steps), style = MaterialTheme.typography.bodySmall)
                         PillButton(stringResource(R.string.create_token), { openUrl(context, GITHUB_TOKEN_URL) }, small = true)

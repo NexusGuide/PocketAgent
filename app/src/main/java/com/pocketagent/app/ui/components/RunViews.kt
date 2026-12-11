@@ -93,7 +93,8 @@ fun RunBlock(
             color = MaterialTheme.colorScheme.error, modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
                 .background(MaterialTheme.colorScheme.error.copy(alpha = 0.08f)).padding(horizontal = 12.dp, vertical = 8.dp))
         run.answerId?.let { id -> byId[id]?.let { answer(it) } }
-        if (!live.running && run.changed.isNotEmpty()) ChangedFilesCard(run.changed, byId)
+        // v1.3.3: also while the run works, so automatic edits show up at once as collapsed file +N −M rows (tap → diff)
+        if (run.changed.isNotEmpty()) ChangedFilesCard(run.changed, byId, collapsed = live.running)
         run.notes.forEach { n ->
             Text(n.content, style = MaterialTheme.typography.labelMedium, color = if (n.isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp))
@@ -359,6 +360,21 @@ fun ApprovalCard(pending: List<MessageEntity>) {
                     PillButton(stringResource(R.string.reject), { app.agent.decideChange(m.id, false) }, small = true)
                 }
             }
+            // v1.3.3: allow this kind of change (edit / delete) always or for this chat, and accept what is waiting
+            val kinds = remember(pending) { pending.mapNotNull { it.fileChange()?.let { c -> com.pocketagent.app.util.PermPolicy.forChange(c.kind) } }.toSet() }
+            val chatId = pending.first().chatId
+            if (kinds.isNotEmpty()) {
+                Text(stringResource(R.string.perm_asking_because, kinds.sortedBy { it.ordinal }.map { com.pocketagent.app.ui.screens.permKindLabel(it) }.joinToString("، ")),
+                    style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
+                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    TextButton(onClick = { app.agent.acceptChangesAllowing(kinds, chatId, pending.map { it.id }, always = true) }, contentPadding = PaddingValues(horizontal = 6.dp)) {
+                        Text(stringResource(R.string.perm_always_kind), fontSize = 12.sp)
+                    }
+                    TextButton(onClick = { app.agent.acceptChangesAllowing(kinds, chatId, pending.map { it.id }, always = false) }, contentPadding = PaddingValues(horizontal = 6.dp)) {
+                        Text(stringResource(R.string.perm_allow_chat), fontSize = 12.sp)
+                    }
+                }
+            }
         }
     }
     preview?.let { m -> DiffDialog(listOf(m)) { preview = null } }
@@ -366,15 +382,22 @@ fun ApprovalCard(pending: List<MessageEntity>) {
 
 /** Summary of the run's changed files; tap a file to see its diff(s). */
 @Composable
-fun ChangedFilesCard(files: List<RunSummary.FileTotal>, byId: Map<Long, MessageEntity>) {
+fun ChangedFilesCard(files: List<RunSummary.FileTotal>, byId: Map<Long, MessageEntity>, collapsed: Boolean = false) {
     var open by remember { mutableStateOf<RunSummary.FileTotal?>(null) }
+    var expanded by remember { mutableStateOf(!collapsed) }
+    LaunchedEffect(collapsed) { if (!collapsed) expanded = true }
     val cs = MaterialTheme.colorScheme
     val lang = uiLang()
     GlassCard(Modifier.fillMaxWidth(), radius = 16.dp) {
         Column(Modifier.padding(vertical = 6.dp)) {
-            Text(stringResource(R.string.changed_files) + " · " + (if (lang == UiLang.FA) Bidi.persianDigits(files.size.toString()) else files.size.toString()),
-                style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp))
-            files.forEach { f ->
+            val added = files.sumOf { it.added }; val removed = files.sumOf { it.removed }
+            Row(Modifier.fillMaxWidth().clickable { expanded = !expanded }.padding(horizontal = 14.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(stringResource(R.string.changed_files) + " · " + (if (lang == UiLang.FA) Bidi.persianDigits(files.size.toString()) else files.size.toString()),
+                    style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                if (!expanded) Ltr { Row { Text("+$added", fontSize = 11.sp, color = CodeColors.addedText, fontFamily = FontFamily.Monospace); Text(" −$removed", fontSize = 11.sp, color = CodeColors.removedText, fontFamily = FontFamily.Monospace) } }
+                Text(if (expanded) " ▾" else " ▸", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
+            }
+            if (expanded) files.forEach { f ->
                 Row(Modifier.fillMaxWidth().clickable { open = f }.padding(horizontal = 14.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
                     Icon(painterResource(if (f.kind == "delete") R.drawable.ic_line_trash else R.drawable.ic_line_file_code), null, Modifier.size(15.dp), tint = cs.primary)
                     Spacer(Modifier.width(10.dp))

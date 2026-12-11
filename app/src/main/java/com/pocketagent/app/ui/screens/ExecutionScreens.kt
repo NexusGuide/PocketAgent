@@ -315,11 +315,12 @@ fun ExecutionScreen(nav: NavController) {
             // ---------------------------------------------------------------- command options
             SectionLabel(stringResource(R.string.command_options))
             GlassCard(Modifier.fillMaxWidth()) {
-                SwitchRow(stringResource(R.string.auto_approve_commands), stringResource(R.string.auto_approve_commands_desc), s.autoApproveCommands, icon = Icons.Default.CheckCircle) { v ->
-                    app.settings.update { it.copy(autoApproveCommands = v) }
-                }
-                SwitchRow(stringResource(R.string.auto_approve_readonly), stringResource(R.string.auto_approve_readonly_desc), s.autoApproveReadOnly, icon = Icons.Default.CheckCircle) { v ->
-                    app.settings.update { it.copy(autoApproveReadOnly = v) }
+                // v1.3.3: command approvals live in Settings → Permissions
+                Row(Modifier.fillMaxWidth().clickable { nav.navigate("permissions") }.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.CheckCircle, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.width(12.dp))
+                    Text(stringResource(R.string.perm_settings_link), style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                    Chevron()
                 }
                 GroupDivider()
                 Column(Modifier.padding(16.dp)) {

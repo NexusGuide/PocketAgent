@@ -63,7 +63,10 @@ data class Settings(
     val fallbackModel: String = "",
     val lowBalanceUsd: Float = 1f,
     val fimAutocomplete: Boolean = true,      // real FIM endpoints (DeepSeek, Codestral) for editor autocomplete
-    val editorWrap: Boolean = false, // v1.2 hotfix: commands that only read (checked locally) run without asking // v1.2 hotfix: projects whose commands run without asking ("always for this project")
+    val editorWrap: Boolean = false,
+    // v1.3.3: approval policy (Settings → Permissions); replaces autoApprove / autoApproveCommands / autoApproveReadOnly
+    val permMode: String = "auto",           // auto | ask | full
+    val permAuto: Set<String> = com.pocketagent.app.util.PermPolicy.encode(com.pocketagent.app.util.PermPolicy.DEFAULT_AUTO), // v1.2 hotfix: commands that only read (checked locally) run without asking // v1.2 hotfix: projects whose commands run without asking ("always for this project")
 )
 
 /** Plain (non-secret) settings. */
@@ -75,6 +78,12 @@ class SettingsStore(context: Context) {
     init {
         // v1.3.2: persist the one-shot legacy-channel reset right away (so it happens exactly once)
         if (!prefs.getBoolean("termuxSharedIpc_v132", false)) prefs.edit().putBoolean("termuxSharedIpc", false).putBoolean("termuxSharedIpc_v132", true).apply()
+        // v1.3.3: one-time move to the Auto approval policy (new and existing installs)
+        if (!prefs.contains("permMode")) {
+            val (m, auto) = com.pocketagent.app.util.PermPolicy.migrate(prefs.getBoolean("autoApproveCommands", false))
+            prefs.edit().putString("permMode", m.key).putStringSet("permAuto", com.pocketagent.app.util.PermPolicy.encode(auto)).apply()
+            _state.value = read()
+        }
     }
 
     private fun read() = Settings(
@@ -125,6 +134,8 @@ class SettingsStore(context: Context) {
         lowBalanceUsd = prefs.getFloat("lowBalanceUsd", 1f),
         fimAutocomplete = prefs.getBoolean("fimAutocomplete", true),
         editorWrap = prefs.getBoolean("editorWrap", false),
+        permMode = prefs.getString("permMode", "auto")!!,
+        permAuto = prefs.getStringSet("permAuto", null)?.toSet() ?: com.pocketagent.app.util.PermPolicy.encode(com.pocketagent.app.util.PermPolicy.DEFAULT_AUTO),
     )
 
     fun update(f: (Settings) -> Settings) {
@@ -176,6 +187,8 @@ class SettingsStore(context: Context) {
             .putFloat("lowBalanceUsd", n.lowBalanceUsd)
             .putBoolean("fimAutocomplete", n.fimAutocomplete)
             .putBoolean("editorWrap", n.editorWrap)
+            .putString("permMode", n.permMode)
+            .putStringSet("permAuto", n.permAuto)
             .apply()
         _state.value = n
     }

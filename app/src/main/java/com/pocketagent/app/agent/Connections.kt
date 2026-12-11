@@ -22,7 +22,9 @@ enum class ConnectionKind(val key: String, val provider: ProviderType? = null) {
 }
 
 /** Parsed `request_connection` arguments (as stored in the tool message's toolArgs; never contains a secret). */
-data class ConnectionRequest(val kind: ConnectionKind, val name: String?, val reason: String?) {
+data class ConnectionRequest(val kind: ConnectionKind, val name: String?, val reason: String?,
+    /** v1.3.3: why the app shows the card although something may be saved (e.g. "GitHub rejected the saved token…") */
+    val status: String? = null) {
     companion object {
         private val NAME_RE = Regex("^[A-Za-z0-9_.-]{1,64}$")
 
@@ -36,7 +38,7 @@ data class ConnectionRequest(val kind: ConnectionKind, val name: String?, val re
             if (kind == ConnectionKind.SECRET && (name == null || !NAME_RE.matches(name)))
                 return null to "kind=secret needs name (letters, digits, _ . -), e.g. STRIPE_KEY"
             if (kind == ConnectionKind.MCP && name == null) return null to "kind=mcp needs name = the MCP server name"
-            return ConnectionRequest(kind, name, s("reason")?.take(300)) to null
+            return ConnectionRequest(kind, name, s("reason")?.take(300), s("app_status")?.take(400)) to null
         }
     }
 }
@@ -72,6 +74,8 @@ object ConnectionTexts {
         SecretRedactor.redact("✓ ${kind.label} connected and verified. $detail Continue the task.", secrets)
     fun failed(kind: ConnectionKind, error: String, secrets: Collection<String>) =
         SecretRedactor.redact("${kind.label}: the test failed: $error", secrets)
+    /** Short line for a saved card: "Connected to GitHub as @x with repo scope" (the rest of the tool result is for the model). */
+    fun savedLine(content: String): String = content.removePrefix("✓ ").substringBefore(" — proceed").substringBefore(" Continue the task.").substringBefore("\n")
     const val CANCELLED = "The user cancelled the connection. Do not ask for the secret in chat; continue without it or explain what is needed."
     const val SUBAGENT = "Only the main agent can ask the user for a connection. Report back that it is needed."
 }
@@ -106,6 +110,8 @@ class ConnectionService(
     private val store: ConnectionStore,
     private val testProvider: suspend (com.pocketagent.app.llm.ProviderConfig) -> Int,          // number of models
     private val githubUser: suspend (String) -> com.pocketagent.app.git.GhUser,
+    /** v1.3.3: token check with scopes (falls back to [githubUser] without scopes) */
+    private val githubAuth: (suspend (String) -> com.pocketagent.app.git.GhAuth)? = null,
     private val testMcp: suspend (com.pocketagent.app.mcp.McpServerConfig) -> Int,              // number of tools
     private val setProjectAccount: suspend (project: String, login: String) -> Unit = { _, _ -> },
     private val gitIdentity: suspend (project: String, account: com.pocketagent.app.git.GitHubAccount) -> String? = { _, _ -> null },
@@ -118,9 +124,14 @@ class ConnectionService(
         val redactSet = store.allSecretValues() + secret
         if (secret.isEmpty()) return ConnectionResult(false, "empty")
         return try {
+            if (req.kind == ConnectionKind.GITHUB) {
+                // v1.3.3: one success text for every GitHub connect ("Connected as @login with repo scope — proceed")
+                val a = saveGithubAccount(secret, via)
+                val detail = githubDetail(a, project)
+                return ConnectionResult(true, SecretRedactor.redact(GithubAuthCheck.connectedText(a) + projectLine(detail, project), redactSet))
+            }
             val detail = when (val type = req.kind.provider) {
                 null -> when (req.kind) {
-                    ConnectionKind.GITHUB -> saveGithub(secret, via, project)
                     ConnectionKind.MCP -> {
                         val s = mcpServer(req.name) ?: return ConnectionResult(false, "No MCP server named '${req.name}'.")
                         val auth = if (secret.contains(' ')) secret else "Bearer $secret"
@@ -152,17 +163,31 @@ class ConnectionService(
         }
     }
 
+    private fun projectLine(detail: String, project: String?) = if (project == null) "" else "\n" + detail
+
     /** Uses an already connected account for this project (no secret involved). */
     suspend fun useGithubAccount(login: String, project: String?): ConnectionResult {
         val a = store.githubAccounts().firstOrNull { it.login.equals(login, true) } ?: return ConnectionResult(false, "No account @$login")
-        return ConnectionResult(true, ConnectionTexts.saved(ConnectionKind.GITHUB, githubDetail(a, project), store.allSecretValues()))
+        val detail = githubDetail(a, project)
+        return ConnectionResult(true, SecretRedactor.redact(GithubAuthCheck.connectedText(a) + projectLine(detail, project), store.allSecretValues()))
     }
 
-    private suspend fun saveGithub(token: String, via: String, project: String?): String {
-        val u = githubUser(token)
-        val a = com.pocketagent.app.git.GitHubAccount(u.login, token, u.id, u.name, u.email, via, now())
+    /**
+     * Tests a GitHub token (GET /user + scopes) and saves it as an account — the card, its sheet and Settings → GitHub all
+     * use this, so the account always lands in the same store with its scopes, refresh token and expiry. A classic token
+     * without the `repo` scope is refused with the reason (it could not push, and the agent would ask again).
+     */
+    suspend fun saveGithubAccount(token: String, via: String): com.pocketagent.app.git.GitHubAccount {
+        val auth = githubAuth?.invoke(token) ?: com.pocketagent.app.git.GhAuth(githubUser(token), null)
+        val u = auth.user
+        val extra = com.pocketagent.app.git.DeviceFlow.issued.remove(token)
+        val scopes = auth.scopes ?: extra?.scope
+        if (GithubAuthCheck.scopeInfo(token, scopes) == GithubAuthCheck.Scope.MISSING_REPO)
+            throw IllegalArgumentException("This token of @${u.login} lacks the 'repo' scope (it has: ${scopes?.ifBlank { "none" }}), so it cannot push or open pull requests. Create a token with 'repo' or sign in with the browser.")
+        val a = com.pocketagent.app.git.GitHubAccount(u.login, token, u.id, u.name, u.email, via, now(), scopes = scopes,
+            refreshToken = extra?.refreshToken, expiresAt = extra?.expiresIn?.let { now() + it * 1000 } ?: 0, checkedAt = now())
         store.upsertGithub(a)
-        return githubDetail(a, project)
+        return a
     }
 
     private suspend fun githubDetail(a: com.pocketagent.app.git.GitHubAccount, project: String?): String {
@@ -174,4 +199,168 @@ class ConnectionService(
         } else sb.append(" is connected.")
         return sb.toString()
     }
+}
+
+/**
+ * v1.3.3: before request_connection(kind=github) shows a card, the saved account is checked: a token that GitHub accepts
+ * (GET /user) answers "connected as @login" at once, an expired one is refreshed with its refresh token, and the
+ * card is shown only when there is no account, the token is rejected and cannot be refreshed, or it cannot write to
+ * repositories — with the exact reason. Classic tokens are judged by their scopes (X-OAuth-Scopes); fine-grained and
+ * GitHub App tokens have no classic scopes, so they are judged by a repository permission check instead (when the
+ * project's repository is known). Pure (I/O injected); unit-tested in GithubConnectTest.
+ */
+class GithubAuthCheck(
+    private val validate: suspend (token: String) -> com.pocketagent.app.git.GhAuth,
+    private val refresh: suspend (refreshToken: String) -> com.pocketagent.app.git.DeviceFlow.Poll.Token,
+    private val save: (com.pocketagent.app.git.GitHubAccount) -> Unit,
+    /** can this token push to owner/repo? true / false (no access) / throws (unknown: offline, server error) */
+    private val repoAccess: (suspend (token: String, owner: String, repo: String) -> Boolean)? = null,
+    private val now: () -> Long = System::currentTimeMillis,
+) {
+    sealed class Result {
+        /** Usable account; [text] is the tool result for the model. [verified] false = GitHub could not be reached. */
+        data class Connected(val account: com.pocketagent.app.git.GitHubAccount, val text: String, val verified: Boolean = true) : Result()
+        /** The card is needed; [reason] says exactly why (shown on the card and sent to the model). */
+        data class NeedsCard(val reason: String) : Result()
+    }
+
+    enum class Scope { HAS_REPO, MISSING_REPO, UNKNOWN }
+
+    companion object {
+        /** Fine-grained PATs and GitHub App user / installation tokens: permissions instead of classic scopes. */
+        fun isFineGrained(token: String) = token.startsWith("github_pat_") || token.startsWith("ghu_") || token.startsWith("ghs_")
+
+        /** What the scopes say about pushing. A missing header (or a fine-grained token) is UNKNOWN, never "missing repo". */
+        fun scopeInfo(token: String, scopes: String?): Scope = when {
+            isFineGrained(token) || scopes == null -> Scope.UNKNOWN
+            scopes.isBlank() -> if (token.startsWith("ghp_") || token.startsWith("gho_")) Scope.MISSING_REPO else Scope.UNKNOWN
+            scopes.split(',').map { it.trim() }.any { it == "repo" || it == "public_repo" } -> Scope.HAS_REPO
+            else -> Scope.MISSING_REPO
+        }
+
+        /** Kept for callers that only have the scopes: null = cannot tell → OK. */
+        fun hasRepoScope(scopes: String?): Boolean = scopes == null ||
+            scopes.split(',').map { it.trim() }.any { it == "repo" || it == "public_repo" }
+
+        /**
+         * The one success text the model gets — after the pre-check and after any successful connect (card, sheet, Settings).
+         * It says plainly that nothing else is needed, so the agent proceeds instead of asking again.
+         */
+        fun connectedText(a: com.pocketagent.app.git.GitHubAccount, verified: Boolean = true): String {
+            val access = when {
+                !verified -> "(could not reach GitHub to re-check the token right now; it worked before)"
+                scopeInfo(a.token, a.scopes) == Scope.HAS_REPO -> "with repo scope"
+                else -> "with repository access (fine-grained token)"
+            }
+            return "✓ Connected to GitHub as @${a.login} $access — proceed. No sign-in is needed: git_push, github_create_pr and the github_* tools " +
+                "use this account directly. Do NOT call request_connection for GitHub again. Continue the task."
+        }
+    }
+
+    suspend fun check(acc: com.pocketagent.app.git.GitHubAccount?, needRepo: Boolean = true, repo: Pair<String, String>? = null): Result {
+        if (acc == null) return Result.NeedsCard("No GitHub account is connected in Pocket Agent yet.")
+        var a = acc
+        // expiring user token past its expiry: refresh first
+        if (a.expiresAt > 0 && now() >= a.expiresAt - 60_000) {
+            a = tryRefresh(a) ?: return Result.NeedsCard("The GitHub sign-in of @${a.login} expired and could not be renewed${if (a.refreshToken != null) "" else " (no refresh token)"}. Sign in again.")
+        }
+        val auth = try { validate(a.token) } catch (e: kotlinx.coroutines.CancellationException) { throw e
+        } catch (e: com.pocketagent.app.git.GhHttpException) {
+            if (e.code != 401) return Result.Connected(a, connectedText(a, false), verified = false)
+            val r = tryRefresh(a) ?: return Result.NeedsCard(
+                if (a.refreshToken == null) "GitHub rejected the saved token of @${a.login} (401: revoked or expired). Sign in again or paste a new token."
+                else "GitHub rejected the saved token of @${a.login} (401) and refreshing it failed. Sign in again.")
+            a = r
+            try { validate(a.token) } catch (e2: kotlinx.coroutines.CancellationException) { throw e2 } catch (e2: Exception) {
+                return Result.NeedsCard("GitHub rejected the renewed token of @${a.login}: ${e2.message ?: e2.javaClass.simpleName}. Sign in again.")
+            }
+        } catch (e: Exception) {
+            // offline / timeout: the token is not known to be bad, so do not ask the user to sign in again
+            return Result.Connected(a, connectedText(a, false), verified = false)
+        }
+        val prev = a
+        a = prev.copy(login = auth.user.login, id = if (auth.user.id > 0) auth.user.id else prev.id, name = auth.user.name ?: prev.name,
+            email = auth.user.email ?: prev.email, scopes = auth.scopes ?: prev.scopes.takeUnless { isFineGrained(prev.token) }, checkedAt = now())
+        save(a)
+        if (needRepo) when (scopeInfo(a.token, auth.scopes)) {
+            Scope.MISSING_REPO -> return Result.NeedsCard("The token of @${a.login} works but lacks the 'repo' scope needed to push and open pull requests (it has: ${auth.scopes?.ifBlank { "none" }}). Sign in again or use a token with 'repo'.")
+            Scope.UNKNOWN -> if (repo != null && repoAccess != null) {
+                val ok = try { repoAccess.invoke(a.token, repo.first, repo.second) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { null }
+                if (ok == false) return Result.NeedsCard("The token of @${a.login} works but cannot push to ${repo.first}/${repo.second} (no write permission for this repository — give the fine-grained token 'Contents: Read and write' on it, or sign in with the browser).")
+            }
+            Scope.HAS_REPO -> {}
+        }
+        return Result.Connected(a, connectedText(a))
+    }
+
+    private suspend fun tryRefresh(a: com.pocketagent.app.git.GitHubAccount): com.pocketagent.app.git.GitHubAccount? {
+        val rt = a.refreshToken ?: return null
+        return try {
+            val t = refresh(rt)
+            a.copy(token = t.token, refreshToken = t.refreshToken ?: rt, expiresAt = t.expiresIn?.let { now() + it * 1000 } ?: 0, scopes = t.scope ?: a.scopes)
+                .also(save)
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { null }
+    }
+}
+
+/**
+ * v1.3.3: the GitHub requests waiting for the user (request_connection cards). Every successful connect — the card's
+ * browser sign-in or token, «Use @login», or Settings → GitHub — calls [resolvable], which re-checks each waiting request
+ * against the account its project now uses and returns the ones to complete with the success text, so the waiting run
+ * continues at once. A request made while an account works never reaches this list ([preCheck] short-circuits it).
+ */
+class GithubRequests(
+    private val check: GithubAuthCheck,
+    private val accountFor: suspend (project: String?) -> com.pocketagent.app.git.GitHubAccount?,
+    private val repoFor: suspend (project: String?) -> Pair<String, String>? = { null },
+) {
+    private val waiting = java.util.concurrent.ConcurrentHashMap<Long, String>()   // message id → project ("" = none)
+
+    suspend fun preCheck(project: String?): GithubAuthCheck.Result = check.check(accountFor(project), needRepo = true, repo = repoFor(project))
+
+    fun register(id: Long, project: String?) { waiting[id] = project ?: "" }
+    fun unregister(id: Long) { waiting.remove(id) }
+    fun pending(): Set<Long> = waiting.keys.toSet()
+
+    /** Waiting requests that the current accounts satisfy: id → success tool result. They are unregistered. */
+    suspend fun resolvable(): List<Pair<Long, String>> = waiting.entries.toList().mapNotNull { (id, p) ->
+        val project = p.ifEmpty { null }
+        when (val r = preCheck(project)) {
+            is GithubAuthCheck.Result.Connected -> if (waiting.remove(id) != null) id to r.text else null
+            is GithubAuthCheck.Result.NeedsCard -> null
+        }
+    }
+}
+
+/** v1.3.3: GitHub push / PR failures that look like a sign-in problem, and what the agent is told then (pure; unit-tested). */
+object GithubPushErrors {
+    private val authWords = listOf("not authorized", "authentication", "bad credentials", "401", "403", "permission", "denied",
+        "requires authentication", "resource not accessible", "invalid username or password", "unauthorized", "forbidden")
+
+    fun isAuth(text: String): Boolean = text.lowercase().let { t -> authWords.any { t.contains(it) } }
+
+    /** JGit reports a refused push as a status line instead of an exception. */
+    fun rejected(pushResult: String): Boolean = pushResult.contains("REJECTED") || pushResult.contains("NOT_ATTEMPTED")
+
+    /** The saved token itself is the problem: the agent should ask for a connection (the card shows [reason]). */
+    fun needsSignIn(reason: String, raw: String) =
+        "$raw\n\nGitHub sign-in problem: $reason Call request_connection with kind=github so the user can fix it, then retry the push."
+
+    /** The token works: signing in again will not help, so the agent must not ask for a connection. */
+    fun refused(login: String, repo: Pair<String, String>?, raw: String, verified: Boolean) =
+        "$raw\n\n" + (if (verified) "The saved GitHub token of @$login is valid and has repository access" else "GitHub could not be reached to re-check the token of @$login") +
+            ", so this is not a sign-in problem — do NOT call request_connection again (signing in again will not help). " +
+            "Likely causes: @$login has no write access to ${repo?.let { "${it.first}/${it.second}" } ?: "this repository"}, the branch is protected, the push is not a fast-forward, " +
+            "or the repository's organisation has not approved the Pocket Agent app (an org owner approves it under Settings → Third-party access). Tell the user what happened."
+}
+
+/** v1.3.3: connection state lines for the agent's system context (every turn). */
+object ConnectionState {
+    fun githubLine(gh: com.pocketagent.app.git.GitHubAccount?, allLogins: List<String> = emptyList()): String =
+        if (gh == null) "GitHub: NOT connected. If a task needs GitHub (private repos, push, PRs), call request_connection with kind=github first (public repos can be read with github_read_repo after that)."
+        else "GitHub: CONNECTED as @${gh.login}" + (gh.scopes?.takeIf { it.isNotBlank() }?.let { " (token scopes: $it)" } ?: "") +
+            (if (allLogins.size > 1) "; other connected accounts: " + allLogins.filterNot { it.equals(gh.login, true) }.joinToString { "@$it" } else "") +
+            ". Do NOT call request_connection for GitHub: git_push, github_create_pr, github_list_repos, github_read_repo and the other github_* tools already use this account. " +
+            "When the user mentions a repository by name it is one of @${gh.login}'s repos: find it with github_list_repos and read it with github_read_repo (API, works for private repos). Never send the user to github.com and never use fetch_url/web_fetch for github.com. " +
+            "Only if a GitHub call fails with 401 / bad credentials call request_connection(kind=github) — the app re-checks the token first."
 }

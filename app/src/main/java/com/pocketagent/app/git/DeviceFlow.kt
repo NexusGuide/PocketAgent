@@ -3,6 +3,8 @@ package com.pocketagent.app.git
 import com.pocketagent.app.data.AppJson
 import com.pocketagent.app.llm.Http
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.update
 import kotlinx.serialization.json.*
 import okhttp3.FormBody
 import okhttp3.OkHttpClient
@@ -22,7 +24,7 @@ class DeviceFlow(
     sealed class Poll {
         data object Pending : Poll()
         data class SlowDown(val interval: Int?) : Poll()
-        data class Token(val token: String, val scope: String?) : Poll()
+        data class Token(val token: String, val scope: String?, val refreshToken: String? = null, val expiresIn: Long? = null) : Poll()
         data object Expired : Poll()
         data object Denied : Poll()
         data class Failed(val message: String, val transient: Boolean = true) : Poll()
@@ -75,7 +77,7 @@ class DeviceFlow(
             val p = pollOnce(code)
             onPoll(p)
             when (p) {
-                is Poll.Token -> return p.token
+                is Poll.Token -> { if (p.refreshToken != null) issued[p.token] = p; return p.token }
                 Poll.Pending -> failures = 0
                 is Poll.SlowDown -> { failures = 0; interval = p.interval?.coerceAtLeast(interval + 1) ?: (interval + 5) }
                 Poll.Expired -> throw DeviceFlowException("expired_token", "The code expired. Start again.")
@@ -85,7 +87,22 @@ class DeviceFlow(
         }
     }
 
+    /** v1.3.3: new access token for an expiring user token (grant_type=refresh_token). */
+    suspend fun refresh(refreshToken: String): Poll.Token {
+        val form = FormBody.Builder().add("client_id", clientId).add("grant_type", "refresh_token").add("refresh_token", refreshToken).build()
+        return Http.executeWith(client, post("/login/oauth/access_token", form)) { r ->
+            when (val p = parsePoll(r.code, r.body?.string().orEmpty())) {
+                is Poll.Token -> p
+                is Poll.Failed -> throw DeviceFlowException("refresh", p.message)
+                else -> throw DeviceFlowException("refresh", "GitHub did not return a new token")
+            }
+        }
+    }
+
     companion object {
+        /** Tokens from the device flow that came with a refresh token (picked up when the account is saved). */
+        val issued = java.util.concurrent.ConcurrentHashMap<String, Poll.Token>()
+
         /** OAuth App "Pocket Agent" (Device Flow enabled; public client, no secret). */
         const val CLIENT_ID = "Ov23liwiKbY2JcHHYg9d"
         const val SCOPE = "repo read:user user:email workflow"
@@ -95,7 +112,8 @@ class DeviceFlow(
             val o = runCatching { AppJson.parseToJsonElement(body).jsonObject }.getOrNull()
                 ?: return Poll.Failed("HTTP $httpCode: ${body.take(200)}")
             (o["access_token"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }?.let {
-                return Poll.Token(it, (o["scope"] as? JsonPrimitive)?.contentOrNull)
+                return Poll.Token(it, (o["scope"] as? JsonPrimitive)?.contentOrNull, (o["refresh_token"] as? JsonPrimitive)?.contentOrNull?.ifBlank { null },
+                    (o["expires_in"] as? JsonPrimitive)?.let { e -> e.longOrNull ?: e.contentOrNull?.toLongOrNull() })
             }
             return when (val err = (o["error"] as? JsonPrimitive)?.contentOrNull) {
                 "authorization_pending" -> Poll.Pending
@@ -107,4 +125,50 @@ class DeviceFlow(
             }
         }
     }
+}
+
+/**
+ * v1.3.3: browser sign-ins that live in the app's scope instead of the sheet that started them. Before, polling ran in
+ * the sheet's composition: leaving for the browser, a configuration change, the sheet being dismissed or the chat
+ * list recycling the card cancelled it, so the approval on github.com was never picked up and the card stayed
+ * pending ("it asked again"). Now the poll keeps running and hands the token to [start]'s onToken when GitHub approves.
+ */
+class DeviceFlowSessions(
+    private val scope: kotlinx.coroutines.CoroutineScope,
+    private val newFlow: () -> DeviceFlow = { DeviceFlow() },
+) {
+    data class State(val running: Boolean = false, val code: DeviceFlow.Code? = null, val error: String? = null, val done: Boolean = false)
+
+    private val _states = kotlinx.coroutines.flow.MutableStateFlow<Map<String, State>>(emptyMap())
+    val states: kotlinx.coroutines.flow.StateFlow<Map<String, State>> = _states
+    private val jobs = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.Job>()
+
+    private fun set(key: String, s: State) = _states.update { it + (key to s) }
+
+    fun state(key: String): State = _states.value[key] ?: State()
+
+    /**
+     * Starts (or restarts) the sign-in for [key]. [onCode] runs once with the user code (copy it, open the browser);
+     * [onToken] saves the token and returns an error text, or null when it worked.
+     */
+    fun start(key: String, onCode: (DeviceFlow.Code) -> Unit, onToken: suspend (String) -> String?) {
+        jobs.remove(key)?.cancel()
+        set(key, State(running = true))
+        jobs[key] = scope.launch {
+            try {
+                val flow = newFlow()
+                val c = flow.start()
+                set(key, State(running = true, code = c))
+                runCatching { onCode(c) }
+                val token = flow.await(c)
+                set(key, State(running = true))
+                val err = onToken(token)
+                set(key, if (err == null) State(done = true) else State(error = err))
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e
+            } catch (e: Exception) { set(key, State(error = e.message ?: e.javaClass.simpleName)) }
+            finally { coroutineContext[kotlinx.coroutines.Job]?.let { jobs.remove(key, it) } }
+        }
+    }
+
+    fun cancel(key: String) { jobs.remove(key)?.cancel(); set(key, State()) }
 }

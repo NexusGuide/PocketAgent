@@ -33,7 +33,9 @@ data class ConfirmRequest(val title: String, val message: String, val deferred: 
     /** v1.2 hotfix: the chat that asks (inline approval card there) and, for commands, the parsed parts */
     val chatId: Long? = null, val project: String? = null, val command: String? = null, val engine: String? = null, val cwd: String? = null,
     /** plain-language explanation from the model (null → the card explains the command locally) and its risk level */
-    val explanation: String? = null, val risk: com.pocketagent.app.util.Risk? = null)
+    val explanation: String? = null, val risk: com.pocketagent.app.util.Risk? = null,
+    /** v1.3.3: the kind that made this ask (for «همیشه برای این نوع اجازه بده» / «اجازه برای این چت») */
+    val kind: com.pocketagent.app.util.PermKind? = null)
 /** A command the agent is running right now in a chat (live terminal card / notification). */
 data class LiveCmd(val runId: String?, val cmd: String, val startedAt: Long = System.currentTimeMillis())
 /** Something the user must approve; shown in chat and as a notification with Approve/Deny actions. */
@@ -120,9 +122,33 @@ class AgentManager(
         answerConfirm(true)
     }
 
-    /** Chats where the user chose "Always in this chat" for commands (until the app restarts). */
-    private val alwaysRunChats = java.util.concurrent.ConcurrentHashMap.newKeySet<Long>()
-    fun alwaysRunInChat(chatId: Long) { alwaysRunChats += chatId; answerConfirm(true) }
+    // ------------------------------------------------------------------ v1.3.3 approval policy (Settings → Permissions)
+
+    /** Kinds the user allowed for one chat («اجازه برای این چت»; until the app restarts). */
+    private val chatAllowed = java.util.concurrent.ConcurrentHashMap<Long, MutableSet<com.pocketagent.app.util.PermKind>>()
+    private fun permMode() = com.pocketagent.app.util.PermMode.of(settings.state.value.permMode)
+    private fun permAuto() = com.pocketagent.app.util.PermPolicy.decode(settings.state.value.permAuto)
+    fun allowedIn(chatId: Long?): Set<com.pocketagent.app.util.PermKind> = chatId?.let { chatAllowed[it]?.toSet() } ?: emptySet()
+
+    /** «همیشه برای این نوع اجازه بده»: the kind becomes automatic in Settings. */
+    fun alwaysAllowKind(kind: com.pocketagent.app.util.PermKind) = settings.update {
+        val (m, a) = com.pocketagent.app.util.PermPolicy.alwaysAllow(com.pocketagent.app.util.PermMode.of(it.permMode), com.pocketagent.app.util.PermPolicy.decode(it.permAuto), kind)
+        it.copy(permMode = m.key, permAuto = com.pocketagent.app.util.PermPolicy.encode(a))
+    }
+    /** «اجازه برای این چت». */
+    fun allowKindInChat(chatId: Long, kind: com.pocketagent.app.util.PermKind) {
+        chatAllowed.getOrPut(chatId) { java.util.concurrent.ConcurrentHashMap.newKeySet() } += kind
+    }
+    /** Approval card buttons: allow this kind (always / for the chat) and run the waiting action. */
+    fun confirmAllowing(kind: com.pocketagent.app.util.PermKind, chatId: Long?, always: Boolean) {
+        if (always) alwaysAllowKind(kind) else if (chatId != null) allowKindInChat(chatId, kind)
+        answerConfirm(true)
+    }
+    /** Same for pending file changes: accepts every pending change of [chatId] that is now allowed. */
+    fun acceptChangesAllowing(kinds: Set<com.pocketagent.app.util.PermKind>, chatId: Long, ids: List<Long>, always: Boolean) {
+        kinds.forEach { if (always) alwaysAllowKind(it) else allowKindInChat(chatId, it) }
+        ids.forEach { decideChange(it, true) }
+    }
 
     private val confirmMutex = Mutex()
     /** The chat screen currently on screen (its approvals are shown inline as cards instead of a dialog). */
@@ -136,18 +162,29 @@ class AgentManager(
         approvalWait.update { m -> val (acc, since) = m[chatId] ?: return@update m; m + (chatId to ((acc + (since?.let { System.currentTimeMillis() - it } ?: 0L)) to null)) }
     }
 
-    suspend fun askConfirm(title: String, message: String, chatId: Long? = null, project: String? = null): Boolean = confirmMutex.withLock {
+    /**
+     * v1.3.3: asks only when the approval policy says so. Commands are classified locally (never trusting the model's
+     * label): installs, deletes, pushes, sending data out, secrets and writes outside the project ask in Auto mode.
+     * [kinds] overrides the classification; [policyChecked] = the caller already decided that this must ask (MCP).
+     */
+    suspend fun askConfirm(title: String, message: String, chatId: Long? = null, project: String? = null,
+                           kinds: Set<com.pocketagent.app.util.PermKind>? = null, policyChecked: Boolean = false): Boolean = confirmMutex.withLock {
         val cmd = if (title == "run_command" || title == "run_diagnostics") com.pocketagent.app.util.ConfirmParts.command(message) else null
-        // optional: read-only commands (checked locally, never trusting the model's label) run without asking
-        if (cmd != null && settings.state.value.autoApproveReadOnly && com.pocketagent.app.util.CommandSummary.isReadOnly(cmd.command)) return@withLock true
-        // "Always in this chat"
         val cid0 = chatId ?: running.value.singleOrNull()
-        if (cmd != null && cid0 != null && cid0 in alwaysRunChats) return@withLock true
+        val root = project?.let { runCatching { projects.dir(it).canonicalPath }.getOrNull() }
+        val ks = kinds ?: cmd?.let { com.pocketagent.app.util.CommandClassifier.kinds(it.command, root, it.cwd ?: ".") }
+            ?: setOf(com.pocketagent.app.util.PermPolicy.forTitle(title))
+        // "Always for this project" (older versions): ordinary commands, installs, deletes and network run there
+        val projectAllowed = if (project != null && project in settings.state.value.alwaysRunProjects && cmd != null || title == "install_package" && project in settings.state.value.alwaysRunProjects)
+            setOf(com.pocketagent.app.util.PermKind.COMMAND, com.pocketagent.app.util.PermKind.INSTALL, com.pocketagent.app.util.PermKind.DELETE, com.pocketagent.app.util.PermKind.NETWORK) else emptySet()
+        val asking = if (policyChecked) ks.maxByOrNull { it.ordinal }
+            else com.pocketagent.app.util.PermPolicy.askingKind(permMode(), permAuto(), ks, allowedIn(cid0) + projectAllowed)
+        if (asking == null) return@withLock true
         val d = CompletableDeferred<Boolean>()
         val (why, _) = com.pocketagent.app.util.ConfirmParts.why(message)
         val cid = chatId ?: running.value.singleOrNull()
         val risk = cmd?.risk ?: if (title == "git push" || title == "Pull Request") com.pocketagent.app.util.Risk.PUSHES else null
-        confirm.value = ConfirmRequest(title, message, d, cid, project, cmd?.command, cmd?.engine, cmd?.cwd, cmd?.explanation ?: why, risk)
+        confirm.value = ConfirmRequest(title, message, d, cid, project, cmd?.command, cmd?.engine, cmd?.cwd, cmd?.explanation ?: why, risk, asking)
         val prevStatus = cid?.let { status.value[it] }
         if (cid != null) status.update { it + (cid to "awaiting_approval") }
         beginWait(cid)
@@ -224,37 +261,97 @@ class AgentManager(
         store = connectionStore,
         testProvider = { p -> LlmClients.forProvider(p).listModels().size },
         githubUser = { t -> com.pocketagent.app.git.GitHubApi(t).userInfo() },
+        githubAuth = { t -> com.pocketagent.app.git.GitHubApi(t).auth() },
         testMcp = { cfg -> com.pocketagent.app.mcp.McpClient(cfg).let { c -> try { c.connect(); c.listTools().size } finally { c.close() } } },
         setProjectAccount = { p, login -> setProjectGithubAccount(p, login) },
         gitIdentity = { p, a -> applyGitIdentity(p, a) },
     )
 
+    /** v1.3.3: validates / refreshes the saved GitHub token before any GitHub sign-in card is shown. */
+    val githubCheck = GithubAuthCheck(
+        validate = { t -> com.pocketagent.app.git.GitHubApi(t).auth() },
+        refresh = { rt -> com.pocketagent.app.git.DeviceFlow().refresh(rt) },
+        save = { a ->
+            // same token under another login (e.g. the v1.1 placeholder "github") → replaced by the real login
+            secure.githubAccounts.value.firstOrNull { it.token == a.token && !it.login.equals(a.login, true) }?.let { old -> secure.removeGithubAccount(old.login) }
+            secure.upsertGithubAccount(a)
+        },
+        repoAccess = { t, o, r -> com.pocketagent.app.git.GitHubApi(t).canPush(o, r) },
+    )
+
+    /** The project's GitHub repository (origin), for the fine-grained token permission check. */
+    private suspend fun repoOf(project: String?): Pair<String, String>? = project?.takeUnless { isGeneral(it) }?.let { p ->
+        runCatching { com.pocketagent.app.git.GitService.parseGithub(com.pocketagent.app.git.GitService.originUrl(projects.dir(p))) }.getOrNull()
+    }
+
+    /** v1.3.3: GitHub requests waiting for the user; any successful connect resolves them at once. */
+    private val githubRequests = GithubRequests(githubCheck, { p -> githubAccountFor(p) }, { p -> repoOf(p) })
+
+    /** v1.3.3: browser sign-ins run in the app scope (they survive the sheet, the chat list and a trip to the browser). */
+    val deviceFlows = com.pocketagent.app.git.DeviceFlowSessions(scope)
+
     private suspend fun projectOf(m: MessageEntity): String? = dao.chat(m.chatId)?.projectName?.takeUnless { isGeneral(it) }
+
+    /**
+     * After any successful GitHub connect (card, sheet, «Use @login», Settings → GitHub): every request_connection(github)
+     * still waiting is completed with "✓ Connected to GitHub as @login … — proceed", so the waiting run continues.
+     */
+    suspend fun onGithubConnected() {
+        githubRequests.resolvable().forEach { (id, text) ->
+            dao.message(id)?.takeIf { it.changeStatus == "pending" }?.let { finishConnection(it, "saved", text) }
+        }
+    }
 
     /** The user saved a secret in a connection card. On success the card turns "saved" and the waiting agent continues. */
     suspend fun submitConnection(messageId: Long, secret: String, via: String = "token"): ConnectionResult {
         val m = dao.message(messageId) ?: return ConnectionResult(false, "message not found")
-        if (m.changeStatus != "pending") return ConnectionResult(false, "already ${m.changeStatus}")
         val req = ConnectionRequest.parse(m.toolArgs).first ?: return ConnectionResult(false, "invalid request")
+        if (m.changeStatus != "pending") {
+            // v1.3.3: a GitHub sign-in that finishes after its card stopped waiting is still saved (it used to be thrown away)
+            if (req.kind != ConnectionKind.GITHUB) return ConnectionResult(false, "already ${m.changeStatus}")
+            val r = connections.submit(req, secret, projectOf(m), via)
+            if (r.ok) onGithubConnected()
+            return r
+        }
+        githubRequests.unregister(m.id)
         val r = connections.submit(req, secret, projectOf(m), via)
-        if (r.ok) finishConnection(m, "saved", r.text)
+        if (r.ok) finishConnection(m, "saved", r.text) else if (req.kind == ConnectionKind.GITHUB) githubRequests.register(m.id, projectOf(m))
+        if (r.ok && req.kind == ConnectionKind.GITHUB) onGithubConnected()
         return r
     }
+
+    /** Settings → GitHub: adds an account (same store and checks as the card) and completes waiting GitHub requests. */
+    suspend fun addGithubAccount(token: String, via: String): ConnectionResult = try {
+        val a = connections.saveGithubAccount(token.trim(), via)
+        onGithubConnected()
+        ConnectionResult(true, a.login)
+    } catch (e: CancellationException) { throw e
+    } catch (e: Exception) { ConnectionResult(false, SecretRedactor.redact(e.message ?: e.javaClass.simpleName, listOf(token.trim()) + secure.allSecretValues())) }
 
     /** GitHub card: use an account that is already connected. */
     suspend fun useGithubAccountFor(messageId: Long, login: String): ConnectionResult {
         val m = dao.message(messageId) ?: return ConnectionResult(false, "message not found")
         if (m.changeStatus != "pending") return ConnectionResult(false, "already ${m.changeStatus}")
-        val r = connections.useGithubAccount(login, projectOf(m))
-        if (r.ok) finishConnection(m, "saved", r.text)
+        // v1.3.3: one tap — the token is checked (and refreshed) first; a bad token says why instead of "connected"
+        val project = projectOf(m)
+        when (val c = githubCheck.check(secure.githubAccount(login), needRepo = true, repo = repoOf(project))) {
+            is GithubAuthCheck.Result.NeedsCard -> return ConnectionResult(false, c.reason)
+            is GithubAuthCheck.Result.Connected -> {}
+        }
+        githubRequests.unregister(m.id)
+        val r = connections.useGithubAccount(login, project)
+        if (r.ok) { finishConnection(m, "saved", r.text); onGithubConnected() } else githubRequests.register(m.id, project)
         return r
     }
 
     fun cancelConnection(messageId: Long) {
+        deviceFlows.cancel("conn:$messageId")
+        githubRequests.unregister(messageId)
         scope.launch { dao.message(messageId)?.takeIf { it.changeStatus == "pending" }?.let { finishConnection(it, "cancelled", ConnectionTexts.CANCELLED) } }
     }
 
     private suspend fun finishConnection(m: MessageEntity, state: String, text: String) {
+        githubRequests.unregister(m.id)
         dao.updateMessage(m.copy(changeStatus = state, content = text, isError = state != "saved"))
         val waiting = pendingConnections.remove(m.id)
         if (waiting != null) waiting.complete(text)
@@ -265,17 +362,45 @@ class AgentManager(
     private suspend fun requestConnection(io: LoopIo, tc: ToolCall) {
         val (req, err) = ConnectionRequest.parse(tc.arguments)
         if (req == null) { io.onTool(tc, err ?: "invalid arguments", true); return }
-        if (io !is ChatIo) { io.onTool(tc, ConnectionTexts.SUBAGENT, true); return }
+        // v1.3.3: GitHub already connected → answer at once, no card; the card only when there is a real reason (said on it)
+        var appStatus: String? = null
+        val chatId0 = (io as? ChatIo)?.chatId ?: (io as? SubIo)?.parent?.chatId
+        val project = chatId0?.let { dao.chat(it) }?.projectName?.takeUnless { isGeneral(it) }
+        if (req.kind == ConnectionKind.GITHUB) {
+            when (val c = githubRequests.preCheck(project)) {
+                is GithubAuthCheck.Result.Connected -> {
+                    val detail = connections.useGithubAccount(c.account.login, project)
+                    io.onTool(tc, if (detail.ok && c.verified) detail.text else c.text, false); return
+                }
+                is GithubAuthCheck.Result.NeedsCard -> appStatus = c.reason
+            }
+        }
+        if (io !is ChatIo) { io.onTool(tc, ConnectionTexts.SUBAGENT + (appStatus?.let { " ($it)" } ?: ""), true); return }
         if (req.kind == ConnectionKind.MCP && connections.mcpServer(req.name) == null) {
             io.onTool(tc, "No MCP server named '${req.name}'. Configured: " + secure.mcpServers.value.joinToString { it.name }.ifEmpty { "(none) — the user adds servers in Settings → MCP" }, true); return
         }
+        val args = appStatus?.let { st -> runCatching { buildJsonObject {
+            AppJson.parseToJsonElement(tc.arguments.ifBlank { "{}" }).jsonObject.forEach { (k, v) -> put(k, v) }; put("app_status", st) }.toString() }.getOrNull() } ?: tc.arguments
         val id = dao.insertMessage(MessageEntity(chatId = io.chatId, role = "tool", toolCallId = tc.id, toolName = tc.name,
-            toolArgs = tc.arguments, content = "", changeStatus = "pending"))
-        io.setStatus("awaiting_connection")
-        AgentService.notifyAttention(context, req.kind.label)
+            toolArgs = args, content = "", changeStatus = "pending"))
         val d = CompletableDeferred<String>()
         pendingConnections[id] = d
-        try { d.await() } finally { pendingConnections.remove(id) }
+        if (req.kind == ConnectionKind.GITHUB) githubRequests.register(id, project)
+        io.setStatus("awaiting_connection")
+        AgentService.notifyAttention(context, req.kind.label)
+        try { d.await() } finally { pendingConnections.remove(id); githubRequests.unregister(id) }
+    }
+
+    /**
+     * v1.3.3: a push / PR that failed with an auth-looking error: re-check the token and the repo permission and tell the
+     * agent whether a new sign-in would help (request_connection) or not (no write access, protected branch, org approval).
+     */
+    private suspend fun githubPushHelp(project: String, raw: String): String {
+        val repo = repoOf(project)
+        return when (val c = githubCheck.check(githubAccountFor(project), needRepo = true, repo = repo)) {
+            is GithubAuthCheck.Result.NeedsCard -> GithubPushErrors.needsSignIn(c.reason, raw)
+            is GithubAuthCheck.Result.Connected -> GithubPushErrors.refused(c.account.login, repo, raw, c.verified)
+        }
     }
 
     // ------------------------------------------------------------------ tools wiring
@@ -285,11 +410,11 @@ class AgentManager(
         githubAccount = { githubAccountFor(project) },
         gitAuthor = { authorFor(project) },
         confirm = { t, m -> askConfirm(t, m, chatId, project) },
+        githubAuthHelp = { raw -> githubPushHelp(project, raw) },
         ext = ExtraTools(
             root = projects.dir(project), skills = skills, memory = memory,
             secrets = { secure.secrets.value },
             confirm = { t, m -> askConfirm(t, m, chatId, project) },
-            autoApproveCommands = { settings.state.value.autoApproveCommands || project in settings.state.value.alwaysRunProjects },
             codebaseSearch = { q, k -> indexes.search(project, projects.dir(project), q, k) },
             runCommand = { cmd, cwd, timeout, source, keep ->
                 if (chatId != null) liveCommand.update { it + (chatId to LiveCmd(null, cmd)) }
@@ -762,24 +887,21 @@ class AgentManager(
     }
 
     /** v1.2: repos the user names ("check the zirnevis repo") belong to the connected account → GitHub API, not a web page. */
-    private fun githubHint(): String {
-        val login = secure.githubLogin
-        return if (login != null && secure.githubAccounts.value.isNotEmpty())
-            "GitHub is connected as @$login. When the user mentions a repository by name (e.g. \"check the zirnevis repo\"), it is one of @$login's repos: find it with github_list_repos and read it with github_read_repo (API, works for private repos). Never send the user to github.com and never use fetch_url/web_fetch for github.com."
-        else "GitHub is not connected. If the user asks about one of their GitHub repositories, call request_connection with kind=github first (public repos can be read with github_read_repo after that)."
-    }
+    /** v1.3.3: the GitHub connection state, sent with every turn so the agent never asks for a sign-in that exists. */
+    private fun githubHint(gh: com.pocketagent.app.git.GitHubAccount? = secure.defaultAccount()): String =
+        com.pocketagent.app.agent.ConnectionState.githubLine(gh, secure.githubAccounts.value.map { it.login })
 
-    private fun generalPrompt(): String = buildString {
+    private fun generalPrompt(gh: com.pocketagent.app.git.GitHubAccount? = secure.defaultAccount()): String = buildString {
         appendLine("You are Pocket Agent, a helpful, precise AI assistant in a mobile chat app. Reply in the user's language. Use Markdown; put code in fenced blocks with a language tag.")
         appendLine("If the user wants to connect an AI provider key, GitHub or another secret, call request_connection (a secure card); never ask them to paste keys or tokens into the chat.")
-        appendLine(githubHint())
+        appendLine(githubHint(gh))
         appendLine("For documentation or facts from the web use web_search, then web_fetch to read a page.")
         val g = memory.read("global", null).take(3000)
         if (g.isNotBlank()) { appendLine(); appendLine("# What the user asked you to remember"); appendLine(g) }
         settings.state.value.globalRules.takeIf { it.isNotBlank() }?.let { appendLine(); appendLine("# User rules"); appendLine(it) }
     }
 
-    private fun systemPrompt(chat: ChatEntity, mode: AgentMode, isSub: Boolean, history: List<LlmMessage>, mcpCount: Int): String {
+    private fun systemPrompt(chat: ChatEntity, mode: AgentMode, isSub: Boolean, history: List<LlmMessage>, mcpCount: Int, gh: com.pocketagent.app.git.GitHubAccount? = secure.defaultAccount()): String {
         val root = projects.dir(chat.projectName)
         val top = root.listFiles()?.sortedBy { it.name }?.take(60)?.joinToString(", ") { if (it.isDirectory) it.name + "/" else it.name } ?: ""
         val modeText = when (mode) {
@@ -804,8 +926,9 @@ class AgentManager(
             appendLine("Use codebase_search to locate code by meaning before reading files; search_code for exact text.")
             if (mcpCount > 0) appendLine("MCP tools (named server__tool) are available from the user's MCP servers.")
             appendLine("Secrets: when a task needs a missing or rejected API key, token or GitHub login, call request_connection (the user enters it in a secure card; you get only the test result). Never ask for secrets in chat and never print them.")
-            appendLine("GitHub: after an account is connected call git_setup (sets the repo's git name/email and, if you know it, remote_url), commit with git_commit; git_push and PRs always ask the user for approval.")
-            appendLine(githubHint())
+            appendLine("GitHub: after an account is connected call git_setup (sets the repo's git name/email and, if you know it, remote_url), commit with git_commit; git_push and PRs ask the user for approval unless they allowed pushes in Settings → Permissions.")
+            appendLine(githubHint(gh))
+            appendLine("Permissions: the app decides what needs the user's OK (Settings → Permissions). Routine work (reading, editing files in the project, builds, tests, git commit) usually runs without asking; installing tools, deleting, pushing, sending data out and touching secrets ask. Just call the tools; never ask the user in chat for permission the app already handles.")
             appendLine("To look at a GitHub repository (e.g. one of the connected user's repos), use github_read_repo (GitHub API with the connected account: file tree, README, files) instead of fetch_url on github.com pages; clone it only when you need to run or change it.")
             appendLine("Approvals: every run_command, write_file, delete_file, edit_file and git_push needs `summary` — one or two short, plain, non-technical sentences in the SAME language as the user's last message (Persian if they write Persian), saying what will happen and why, for someone who does not read code, e.g. \"I'll download the zirnevis project into a new folder and list its files, branches and tests. Nothing gets changed.\" run_command also takes `risk` (read_only | changes_files | network | deletes). Prefer small, single-purpose commands (one thing per call); do not chain many unrelated commands with `echo ===X===` separators. Use read_file / list_dir / search_code instead of cat / ls / grep. File writes, deletes and git_push also take a short `explanation`.")
             appendLine("Never end a turn by only announcing what you will do: do it with tools in the same turn, or give the final answer / ask a question.")
@@ -846,7 +969,7 @@ class AgentManager(
             dao.insertMessage(MessageEntity(chatId = chatId, role = "tool", toolCallId = tc.id, toolName = tc.name, toolArgs = tc.arguments, content = text, isError = isError))
         }
         override suspend fun onChange(tc: ToolCall, change: FileChange, exec: ToolExecutor): String {
-            val auto = settings.state.value.autoApprove
+            val auto = !com.pocketagent.app.util.PermPolicy.needsAsk(permMode(), permAuto(), com.pocketagent.app.util.PermPolicy.forChange(change.kind), allowedIn(chatId))
             val id = dao.insertMessage(MessageEntity(chatId = chatId, role = "tool", toolCallId = tc.id, toolName = tc.name, toolArgs = tc.arguments,
                 content = "", changeJson = AppJson.encodeToString(FileChange.serializer(), change), changeStatus = if (auto) "accepted" else "pending"))
             val accepted = if (auto) true else {
@@ -869,8 +992,8 @@ class AgentManager(
                     exec.apply(change)
                     when (change.kind) {
                         "delete" -> "Deleted ${change.path}."
-                        "write" -> "Wrote ${change.path} (${change.newText?.lines()?.size ?: 0} lines). User accepted."
-                        else -> "Edited ${change.path}. User accepted."
+                        "write" -> "Wrote ${change.path} (${change.newText?.lines()?.size ?: 0} lines)." + if (auto) "" else " User accepted."
+                        else -> "Edited ${change.path}." + if (auto) "" else " User accepted."
                     }
                 } catch (e: Exception) { "Error applying change: ${e.message}" }
             } else "User REJECTED this change to ${change.path}. Do not retry the same change; ask or adjust."
@@ -1003,7 +1126,8 @@ class AgentManager(
             val routes: Map<String, McpRoute> = if (mode == AgentMode.AGENT && !general) try { mcp.agentTools() } catch (e: Exception) { emptyMap() } else emptyMap()
             val tools = if (general) ToolSpecs.all.filter { it.name in GENERAL_TOOLS } else ToolSpecs.forMode(mode).filter { !isSub || (it.name != "spawn_subagent" && it.name != "request_connection") } + mcp.specs(routes)
             io.setStatus("thinking")
-            val sys = if (general) generalPrompt() else systemPrompt(chat, mode, isSub, history, routes.size)
+            val gh = githubAccountFor(chat.projectName)
+            val sys = if (general) generalPrompt(gh) else systemPrompt(chat, mode, isSub, history, routes.size, gh)
             val result = callModel(io, chatId, isSub, chat, client, model, sys, history, tools)
             io.onAssistant(result)
             if (result.text.isNotBlank()) lastText = result.text
@@ -1113,7 +1237,10 @@ class AgentManager(
             io.onTool(tc, "Tool '${tc.name}' is not allowed in ${mode.key} mode.", true); return
         }
         if (route != null) {
-            if (route.server.requiresApproval(route.tool.name) && !askConfirm("MCP · ${route.server.name}", "${route.tool.name}\n\n${tc.arguments.take(1200)}")) {
+            val cid = (io as? ChatIo)?.chatId ?: (io as? SubIo)?.parent?.chatId
+            val mcpAsk = com.pocketagent.app.util.PermPolicy.mcpNeedsAsk(permMode(), permAuto(), route.tool.name, route.server.toolApproval[route.tool.name], route.server.approvalDefault, allowedIn(cid))
+            if (mcpAsk && !askConfirm("MCP · ${route.server.name}", "${route.tool.name}\n\n${tc.arguments.take(1200)}", cid,
+                    kinds = setOf(com.pocketagent.app.util.PermKind.NETWORK), policyChecked = true)) {
                 io.onTool(tc, "User declined this MCP tool call.", true); return
             }
             val args = runCatching { AppJson.parseToJsonElement(tc.arguments.ifBlank { "{}" }).jsonObject }.getOrDefault(buildJsonObject { })

@@ -10,6 +10,10 @@ import okhttp3.RequestBody.Companion.toRequestBody
 
 data class GhRepo(val fullName: String, val name: String, val owner: String, val cloneUrl: String, val private: Boolean, val description: String?, val defaultBranch: String)
 data class GhUser(val id: Long, val login: String, val name: String?, val email: String?)
+/** v1.3.3: a /user check of a token: the user and the token's OAuth scopes (X-OAuth-Scopes; null when GitHub sends none). */
+data class GhAuth(val user: GhUser, val scopes: String?)
+/** An HTTP error from GitHub with its status code (401 = bad / expired token). */
+class GhHttpException(val code: Int, message: String) : Exception(message)
 data class GhIssue(val number: Int, val title: String, val state: String, val body: String?, val user: String, val isPr: Boolean, val url: String)
 
 class GitHubApi(private val token: String, private val base: String = "https://api.github.com") {
@@ -41,6 +45,25 @@ class GitHubApi(private val token: String, private val base: String = "https://a
         val o = get("/user").jsonObject
         return GhUser(o["id"]?.jsonPrimitive?.longOrNull ?: 0, o.s("login") ?: throw LlmException("GitHub: no login in /user"),
             o.s("name")?.ifBlank { null }, o.s("email")?.ifBlank { null })
+    }
+
+    /** GET /user with the status code kept (401 → [GhHttpException]) and the token's scopes. */
+    suspend fun auth(): GhAuth = Http.execute(req("/user").get().build()) { r ->
+        if (!r.isSuccessful) throw GhHttpException(r.code, "GitHub " + Http.errorText(r))
+        val o = AppJson.parseToJsonElement(r.body!!.string()).jsonObject
+        GhAuth(GhUser(o["id"]?.jsonPrimitive?.longOrNull ?: 0, o.s("login") ?: throw LlmException("GitHub: no login in /user"),
+            o.s("name")?.ifBlank { null }, o.s("email")?.ifBlank { null }), r.header("X-OAuth-Scopes"))
+    }
+
+    /**
+     * v1.3.3: can this token push to owner/repo? (GET /repos → permissions.push). 404 / 403 → false (no access);
+     * other errors throw (unknown). Used for fine-grained tokens, which have no classic scopes.
+     */
+    suspend fun canPush(owner: String, repo: String): Boolean = Http.execute(req("/repos/$owner/$repo").get().build()) { r ->
+        if (r.code == 404 || r.code == 403) return@execute false
+        if (!r.isSuccessful) throw GhHttpException(r.code, "GitHub " + Http.errorText(r))
+        val o = AppJson.parseToJsonElement(r.body!!.string()).jsonObject
+        (o["permissions"] as? JsonObject)?.let { p -> (p["push"] as? JsonPrimitive)?.booleanOrNull } ?: false
     }
 
     suspend fun repos(): List<GhRepo> = get("/user/repos?per_page=100&sort=updated&affiliation=owner,collaborator,organization_member").jsonArray.map {

@@ -146,7 +146,7 @@ class ConnectionsTest {
         assertFalse(r.text.contains(token))
         assertTrue(r.text.contains("@octocat")); assertTrue(r.text.contains("583231+octocat@users.noreply.github.com"))
         assertEquals("demo" to "octocat", projectSet)
-        assertEquals(GitHubAccount("octocat", token, 583231, "The Octocat", null, "device", 7), store.accounts.single())
+        assertEquals(GitHubAccount("octocat", token, 583231, "The Octocat", null, "device", 7, checkedAt = 7), store.accounts.single())
         assertFalse(store.accounts.single().toString().contains(token))
     }
 
