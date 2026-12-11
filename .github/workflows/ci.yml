@@ -21,6 +21,9 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
       - name: Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          # the action's default list includes the removed "tools" package
+          packages: "platform-tools platforms;android-35 build-tools;34.0.0"
       - name: Unit tests, lint, debug + unsigned release build
         # No signing secrets: keystore/keystore.properties is absent, so the release APK is unsigned.
         run: ./gradlew --no-daemon testReleaseUnitTest lintRelease assembleDebug assembleRelease
