@@ -105,8 +105,8 @@ class CoreTest {
             GitService.clone("https://github.com/octocat/Hello-World.git", dir, null) { println("progress: $it") }
             assertTrue(dir.resolve("README").exists())
             println("clone OK; branch=" + GitService.currentBranch(dir) + " log=" + GitService.log(dir, 2))
-        } catch (e: Exception) {
-            println("clone skipped (network): $e")
+        } catch (e: org.eclipse.jgit.api.errors.TransportException) {
+            org.junit.Assume.assumeNoException("clone skipped (network)", e)   // v1.3.4 (TEST-02): reported as skipped
         } finally { dir.parentFile.deleteRecursively() }
         Unit
     }
@@ -192,13 +192,16 @@ class CoreTest {
         File(proj, ".pocketagent/skills/write-tests.md").writeText("---\nname: write-tests\ndescription: Project specific tests\n---\nUse pytest -q")
         File(proj, ".pocketagent/skills/plain.md").writeText("# Plain skill\nno front matter")
         val l = repo.list(proj)
-        assertEquals("project", l.first { it.name == "write-tests" }.source)          // project overrides builtin
-        assertEquals("Use pytest -q", l.first { it.name == "write-tests" }.body.trim())
+        // v1.3.4 (SEC-03): a project skill never shadows a built-in one
+        assertEquals("builtin", l.first { it.name == "write-tests" }.source)
+        assertEquals(listOf("write-tests"), repo.shadowed(proj).map { it.name })
         assertEquals("Plain skill", l.first { it.name == "plain" }.description)
         assertEquals("Deploy to prod", repo.find("deploy app", proj)!!.description)
         val ex = ExtraTools(proj, repo, MemoryStore(File(tmp, "mem.md")), { emptyMap() }, { _, _ -> true })
         val out = runBlocking { ex.execute("load_skill", buildJsonObject { put("name", "write-tests") })!! }
-        assertTrue(out.text.contains("pytest")); assertFalse(out.isError)
+        assertTrue(out.text.contains("test framework")); assertFalse(out.isError)
+        val plain = runBlocking { ex.execute("load_skill", buildJsonObject { put("name", "plain") })!! }
+        assertTrue(plain.text.contains("<untrusted-project-content"))   // project skills are framed as untrusted
         assertTrue(runBlocking { ex.execute("load_skill", buildJsonObject { put("name", "zzz-none") })!! }.isError)
         tmp.deleteRecursively()
     }
@@ -242,11 +245,13 @@ class CoreTest {
         assertEquals("Bearer sk-SECRET-123", r1.getHeader("Authorization"))
         assertTrue(r1.path!!.contains("k=sk-SECRET-123"))
         assertTrue(get.text.startsWith("HTTP 200")); assertFalse(get.text.contains("sk-SECRET-123")) // redacted
-        assertTrue(confirms.isEmpty())                                                              // GET: no confirmation
+        // v1.3.4 (SEC-01): a GET that carries a secret asks too; the card masks the value and names the secret and host
+        assertEquals(1, confirms.size); assertFalse(confirms[0].contains("sk-SECRET-123")); assertTrue(confirms[0].contains("API_KEY"))
+        assertTrue(confirms[0].contains("secret is in the URL"))
         ex.execute("http_request", buildJsonObject { put("method", "POST"); put("url", server.url("/v1/post").toString()); put("body", """{"key":"{{secret:API_KEY}}"}""") })
         val r2 = server.takeRequest()
         assertEquals("POST", r2.method); assertEquals("""{"key":"sk-SECRET-123"}""", r2.body.readUtf8())
-        assertEquals(1, confirms.size); assertFalse(confirms[0].contains("sk-SECRET-123"))          // confirmation shown, secret masked
+        assertEquals(2, confirms.size); assertFalse(confirms[1].contains("sk-SECRET-123"))          // confirmation shown, secret masked
         val bad = ToolExecutor(Files.createTempDirectory("x").toFile(), { null }, { "" to "" }, { _, _ -> true },
             ExtraTools(Files.createTempDirectory("y").toFile(), SkillRepo(Files.createTempDirectory("z").toFile()), MemoryStore(File.createTempFile("mem", ".md")), { secrets }, { _, _ -> true }))
             .execute("http_request", """{"url":"http://x/{{secret:MISSING}}"}""")

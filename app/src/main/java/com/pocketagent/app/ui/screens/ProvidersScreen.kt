@@ -110,7 +110,10 @@ fun ProviderEditScreen(nav: NavController, id: String) {
             Ltr {
                 OutlinedTextField(baseUrl, { baseUrl = it }, label = { Text(stringResource(R.string.base_url)) }, singleLine = true, modifier = Modifier.fillMaxWidth(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                    supportingText = { if (type == ProviderType.CUSTOM) Text("Ollama: http://<ip>:11434/v1 · LM Studio: http://<ip>:1234/v1") })
+                    // v1.3.4 (SEC-07/08): plain http:// is fine on the LAN (Ollama, LM Studio) but warned about for public hosts
+                    isError = com.pocketagent.app.util.NetGuard.cleartextToPublic(baseUrl),
+                    supportingText = { if (com.pocketagent.app.util.NetGuard.cleartextToPublic(baseUrl)) Text(stringResource(R.string.cleartext_warning))
+                        else if (type == ProviderType.CUSTOM) Text("Ollama: http://<ip>:11434/v1 · LM Studio: http://<ip>:1234/v1") })
             }
             Ltr {
                 OutlinedTextField(apiKey, { apiKey = it }, label = { Text(stringResource(R.string.api_key)) }, singleLine = true, modifier = Modifier.fillMaxWidth(),

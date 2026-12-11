@@ -100,6 +100,8 @@ fun AdvancedSettingsScreen(nav: NavController) {
                 }
                 if (s.embedProvider.isNotBlank()) TextButton(onClick = { app.settings.update { it.copy(embedProvider = "", embedModel = "") } }) { Text(stringResource(R.string.clear)) }
             }
+            // v1.3.4 (SEC-18): embeddings upload the project's text
+            if (s.embedProvider.isNotBlank()) Text(stringResource(R.string.embed_upload_notice), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
 
             Section(stringResource(R.string.integrations))
             NavRow("▶ " + stringResource(R.string.execution)) { nav.navigate("execution") }

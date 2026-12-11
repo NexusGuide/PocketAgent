@@ -218,7 +218,7 @@ private fun FilesTab(nav: NavController, project: String) {
         TextInputDialog(stringResource(if (isDir) R.string.new_folder else R.string.new_file), stringResource(R.string.path_hint), parent, stringResource(R.string.create),
             onConfirm = { p ->
                 val f = File(root, p).canonicalFile
-                if (f.path.startsWith(root.canonicalPath)) {
+                if (com.pocketagent.app.util.PathSafety.isInside(f, root, allowRoot = false)) {
                     if (isDir) f.mkdirs() else { f.parentFile?.mkdirs(); if (!f.exists()) f.writeText("") }
                     version++
                     if (!isDir) nav.navigate(Routes.editor(project, f.relativeTo(root.canonicalFile).invariantSeparatorsPath))
@@ -246,7 +246,7 @@ private fun FilesTab(nav: NavController, project: String) {
         ) else TextInputDialog(stringResource(R.string.rename), stringResource(R.string.path_hint), rel, stringResource(R.string.save),
             onConfirm = { p ->
                 val dest = File(root, p).canonicalFile
-                if (dest.path.startsWith(root.canonicalPath) && !dest.exists()) { dest.parentFile?.mkdirs(); f.renameTo(dest) }
+                if (com.pocketagent.app.util.PathSafety.isInside(dest, root, allowRoot = false) && !dest.exists()) { dest.parentFile?.mkdirs(); f.renameTo(dest) }
                 else Toast.makeText(context, R.string.invalid_name, Toast.LENGTH_SHORT).show()
                 version++; actionFor = null
             }, onDismiss = { actionFor = null })

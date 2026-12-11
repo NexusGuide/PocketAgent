@@ -38,6 +38,20 @@ class TermuxRunner(private val context: Context) {
         const val HOME = "/data/data/com.termux/files/home"
         private val nextId = AtomicInteger((System.currentTimeMillis() % 100000).toInt())
         internal val pending = ConcurrentHashMap<Int, CompletableDeferred<CmdResult>>()
+        /** v1.3.4 (EXEC-14): when each pending entry was created; entries Termux never answered are dropped after a day. */
+        private val pendingSince = ConcurrentHashMap<Int, Long>()
+        const val PENDING_MAX_AGE_MS = 24 * 3600_000L
+
+        /** Registers a result slot (unique id; old unanswered slots are cancelled so the map cannot grow forever). */
+        internal fun register(d: CompletableDeferred<CmdResult>): Int {
+            val now = System.currentTimeMillis()
+            pendingSince.entries.filter { now - it.value > PENDING_MAX_AGE_MS }.forEach { (k, _) -> pendingSince.remove(k); pending.remove(k)?.cancel() }
+            var id: Int
+            do { id = nextId.incrementAndGet() } while (pending.putIfAbsent(id, d) != null)
+            pendingSince[id] = now
+            d.invokeOnCompletion { pending.remove(id); pendingSince.remove(id) }
+            return id
+        }
     }
 
     private fun intentFor(cmd: String, cwd: String, background: Boolean, pi: PendingIntent?): Intent =
@@ -69,10 +83,9 @@ class TermuxRunner(private val context: Context) {
      */
     fun sendBackgroundResult(cmd: String, cwd: String): CompletableDeferred<CmdResult?> {
         val out = CompletableDeferred<CmdResult?>()
-        val id = nextId.incrementAndGet()
         val d = CompletableDeferred<CmdResult>()
-        pending[id] = d
-        d.invokeOnCompletion { pending.remove(id); out.complete(if (d.isCancelled) null else d.getCompleted()) }
+        val id = register(d)
+        d.invokeOnCompletion { out.complete(if (d.isCancelled) null else d.getCompleted()) }
         try {
             val resultIntent = Intent(context, TermuxResultReceiver::class.java).putExtra("exec_id", id)
             val flags = PendingIntent.FLAG_ONE_SHOT or (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
@@ -97,24 +110,6 @@ class TermuxRunner(private val context: Context) {
         }
         true
     } catch (_: Exception) { false }
-
-    @Suppress("unused")
-    private fun legacySendBackground(cmd: String, cwd: String): CompletableDeferred<String?> {
-        val out = CompletableDeferred<String?>()
-        val id = nextId.incrementAndGet()
-        val d = CompletableDeferred<CmdResult>()
-        pending[id] = d
-        d.invokeOnCompletion { pending.remove(id); out.complete(if (d.isCancelled) null else d.getCompleted().error) }
-        try {
-            val resultIntent = Intent(context, TermuxResultReceiver::class.java).putExtra("exec_id", id)
-            val flags = PendingIntent.FLAG_ONE_SHOT or (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
-            start(intentFor(cmd, cwd, true, PendingIntent.getBroadcast(context, id, resultIntent, flags)))
-        } catch (e: Exception) {
-            pending.remove(id)
-            out.complete(if (e is SecurityException) "Termux refused the request: ${e.message}. Check allow-external-apps=true and the permission." else "${e.javaClass.simpleName}: ${e.message}")
-        }
-        return out
-    }
 
     /** Opens an interactive Termux session (login bash) in [cwd]. */
     fun openSession(cwd: String?): String? = try {
@@ -159,9 +154,8 @@ class TermuxRunner(private val context: Context) {
     suspend fun run(cmd: String, cwd: String?, timeoutSec: Int = 120): CmdResult {
         if (!isInstalled()) return CmdResult("", "", null, "Termux is not installed. Install it from F-Droid (Settings → Termux setup).")
         if (!hasPermission()) return CmdResult("", "", null, "Permission com.termux.permission.RUN_COMMAND not granted (Settings → Termux setup).")
-        val id = nextId.incrementAndGet()
         val d = CompletableDeferred<CmdResult>()
-        pending[id] = d
+        val id = register(d)
         val started = System.currentTimeMillis()
         try {
             val resultIntent = Intent(context, TermuxResultReceiver::class.java).putExtra("exec_id", id)

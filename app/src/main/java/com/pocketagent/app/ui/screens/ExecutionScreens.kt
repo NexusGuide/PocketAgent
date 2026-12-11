@@ -95,7 +95,10 @@ fun LiveOutput(runId: String, modifier: Modifier = Modifier, maxHeight: Int = 32
     // whole lines only (a tail never starts mid-line) and wrapped, so log lines are never cut at the edge
     val text = remember(runId, tick) { LogText.tailLines(app.exec.output(runId), 40_000) }
     val sc = rememberScrollState()
-    LaunchedEffect(text.length) { sc.scrollTo(sc.maxValue) }
+    // v1.3.4 (EXEC-24): follow new output only while the view is at (or near) the bottom; scrolling up to read stays put
+    var follow by remember(runId) { mutableStateOf(true) }
+    LaunchedEffect(sc.isScrollInProgress) { if (!sc.isScrollInProgress) follow = sc.maxValue - sc.value < 48 }
+    LaunchedEffect(text.length) { if (follow) sc.scrollTo(sc.maxValue) }
     Ltr {
         Box(modifier.fillMaxWidth().heightIn(max = maxHeight.dp).clip(RoundedCornerShape(14.dp)).background(CodeColors.codeBg).verticalScroll(sc)) {
             SelectionContainer {
@@ -307,7 +310,10 @@ fun ExecutionScreen(nav: NavController) {
                     if (installed) PillButton(stringResource(R.string.test), {
                         app.agent.background { app.exec.run(null, "uname -a; cat /etc/alpine-release; id; pwd", null, 60, engine = EngineKind.BUILTIN, onStart = { linuxRun = it }) }
                     }, small = true)
-                    if (installed) PillButton(stringResource(R.string.remove), { scope.launch { b.uninstall(); builtinTick++ } }, style = PillStyle.DANGER, small = true)
+                    if (installed) PillButton(stringResource(R.string.remove), { scope.launch {
+                        // v1.3.4 (EXEC-07): not while a command runs inside it
+                        if (!b.uninstall()) android.widget.Toast.makeText(context, R.string.linux_remove_busy, android.widget.Toast.LENGTH_LONG).show()
+                        builtinTick++ } }, style = PillStyle.DANGER, small = true)
                 }
                 linuxRun?.let { Spacer(Modifier.height(8.dp)); LiveOutput(it, maxHeight = 200) }
             }
@@ -395,7 +401,7 @@ fun TerminalTab(nav: NavController, project: String) {
     val running = runs.filter { it.state == "running" && it.keepRunning }
 
     LaunchedEffect(Unit) {
-        if (!s.execWizardSeen && !app.exec.termuxStatus().ready) { app.settings.update { it.copy(execWizardSeen = true) }; nav.navigate("execution") }
+        if (!s.execWizardSeen && !kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { app.exec.termuxStatus().ready }) { app.settings.update { it.copy(execWizardSeen = true) }; nav.navigate("execution") }
     }
 
     fun submit() {

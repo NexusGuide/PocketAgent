@@ -14,7 +14,12 @@ import okhttp3.Request
 import java.io.File
 
 @Serializable
-data class FileChange(val path: String, val kind: String, val oldText: String? = null, val newText: String? = null) // kind: write|edit|delete
+data class FileChange(val path: String, val kind: String, val oldText: String? = null, val newText: String? = null, // kind: write|edit|delete
+    /** v1.3.4 (AGENT-01): fingerprint of the file when the change was proposed (ContentHash); apply refuses when it changed since. */
+    val oldHash: String? = null)
+
+/** v1.3.4: the file changed after the agent proposed the change (another edit, the user, a sub-agent): nothing was written. */
+class StaleChangeException(path: String) : IllegalStateException("$path changed after this change was proposed; nothing was written. Read the file again and redo the change.")
 
 data class ToolOutcome(val text: String, val isError: Boolean = false, val change: FileChange? = null)
 
@@ -154,8 +159,9 @@ class ToolExecutor(
                 "read_file" -> ToolOutcome(readFile(resolve(a.s("path")), a.i("start_line"), a.i("end_line")))
                 "write_file" -> {
                     val f = resolve(a.s("path") ?: error("path required"))
+                    if (f.isDirectory) return@withContext ToolOutcome("${a.s("path")} is a folder", true)
                     val old = if (f.isFile) f.readText() else null
-                    ToolOutcome("", change = FileChange(rel(f), "write", old, a.s("content") ?: ""))
+                    ToolOutcome("", change = FileChange(rel(f), "write", old, a.s("content") ?: "", com.pocketagent.app.util.ContentHash.current(f)))
                 }
                 "edit_file" -> {
                     val f = resolve(a.s("path") ?: error("path required"))
@@ -168,28 +174,33 @@ class ToolExecutor(
                     if (n == 0) return@withContext ToolOutcome("old_string not found in ${a.s("path")}. Re-read the file and use the exact text.", true)
                     if (n > 1 && !a.b("replace_all")) return@withContext ToolOutcome("old_string matches $n times; add more context or set replace_all=true.", true)
                     val new = if (a.b("replace_all")) old.replace(search, repl) else old.replaceFirst(search, repl)
-                    ToolOutcome("", change = FileChange(rel(f), "edit", old, new))
+                    ToolOutcome("", change = FileChange(rel(f), "edit", old, new, com.pocketagent.app.util.ContentHash.of(old)))
                 }
                 "delete_file" -> {
                     val f = resolve(a.s("path") ?: error("path required"))
                     if (!f.exists()) return@withContext ToolOutcome("Not found: ${a.s("path")}", true)
                     if (f.isDirectory && (f.list()?.isNotEmpty() == true)) return@withContext ToolOutcome("Directory not empty", true)
-                    ToolOutcome("", change = FileChange(rel(f), "delete", if (f.isFile) f.readText() else "", null))
+                    ToolOutcome("", change = FileChange(rel(f), "delete", if (f.isFile) f.readText() else "", null, com.pocketagent.app.util.ContentHash.current(f)))
                 }
                 "search_code" -> ToolOutcome(searchCode(a))
-                "fetch_url" -> ToolOutcome(fetchUrl(a.s("url") ?: error("url required")))
+                "fetch_url" -> {
+                    val u = a.s("url") ?: error("url required")
+                    val allow = privateGate(u) ?: return@withContext ToolOutcome("User declined access to a local network address: $u", true)
+                    ToolOutcome(fetchUrl(u, allow))
+                }
                 "web_search" -> {
                     val q = a.s("query")?.trim()?.ifEmpty { null } ?: error("query required")
                     val n = (a.i("max_results") ?: 6).coerceIn(1, 10)
                     val url = "https://html.duckduckgo.com/html/?q=" + java.net.URLEncoder.encode(q, "UTF-8")
-                    val html = Http.execute(Request.Builder().url(url).header("User-Agent", "Mozilla/5.0 (Linux; Android 14) PocketAgent").get().build()) { r -> r.body?.string() ?: "" }
+                    val html = Http.execute(Request.Builder().url(url).header("User-Agent", "Mozilla/5.0 (Linux; Android 14) PocketAgent").get().build()) { r -> Http.readLimited(r).first }
                     ToolOutcome(com.pocketagent.app.util.WebSearch.render(q, com.pocketagent.app.util.WebSearch.parseDuckDuckGo(html, n)))
                 }
                 "web_fetch" -> {
                     val u = a.s("url") ?: error("url required")
-                    Http.execute(Request.Builder().url(u).header("User-Agent", "Mozilla/5.0 (Linux; Android 14) PocketAgent").get().build()) { r ->
+                    val allow = privateGate(u) ?: return@withContext ToolOutcome("User declined access to a local network address: $u", true)
+                    Http.executeGuarded(Request.Builder().url(u).header("User-Agent", "Mozilla/5.0 (Linux; Android 14) PocketAgent").get().build(), allow) { r ->
                         val ct = r.header("Content-Type") ?: ""
-                        val body = r.body?.string() ?: ""
+                        val body = Http.readLimited(r).first
                         if (!r.isSuccessful) ToolOutcome("HTTP ${r.code} for $u", true)
                         else if (ct.contains("html") || body.trimStart().startsWith("<")) {
                             val (title, text) = com.pocketagent.app.util.Readable.fromHtml(body)
@@ -209,7 +220,9 @@ class ToolExecutor(
                 "git_commit" -> {
                     requireRepo()
                     val (n, e) = gitAuthor()
-                    ToolOutcome("Committed: " + GitService.commit(root, a.s("message") ?: "Update", n, e))
+                    // v1.3.4 (SEC-09): untracked credential files (.env, keystores…) are never staged automatically
+                    val (res, skipped) = GitService.commitSafe(root, a.s("message") ?: "Update", n, e)
+                    ToolOutcome("Committed: " + res + (if (skipped.isNotEmpty()) "\nNot committed (look like secret files; stage them yourself only if the user really wants them in git, and add them to .gitignore otherwise): " + skipped.joinToString() else ""))
                 }
                 "git_setup" -> {
                     if (!GitService.isRepo(root)) {
@@ -223,6 +236,7 @@ class ToolExecutor(
                     if (remote != null) {
                         if (!Regex("^https://[^\\s]+$").matches(remote)) return@withContext ToolOutcome("remote_url must be an https:// URL (SSH remotes are not supported)", true)
                         GitService.setOrigin(root, remote)
+                        if (!com.pocketagent.app.util.TokenPolicy.githubTokenAllowed(remote)) return@withContext ToolOutcome("origin set to $remote. Note: it is not github.com, so the GitHub token is NOT sent there; push will only work if that server needs no login.")
                     }
                     val origin = GitService.originUrl(root)
                     ToolOutcome("Git identity for this repository: $n <$e> (GitHub @${acc.login}).\n" +
@@ -235,7 +249,10 @@ class ToolExecutor(
                     val acc = githubAccount()
                     val origin = GitService.originUrl(root) ?: return@withContext ToolOutcome("No 'origin' remote. Use git_setup with remote_url first.", true)
                     if (acc == null && GitService.parseGithub(origin) != null) return@withContext ToolOutcome(NOT_CONNECTED, true)
-                    if (!confirm("git push", com.pocketagent.app.util.ConfirmParts.withWhy((a.s("summary") ?: a.s("explanation"))) + "Push branch '$branch' to\n$origin" + (acc?.let { "\nas @${it.login}" } ?: "") + " ?")) return@withContext ToolOutcome("User declined the push.", true)
+                    if (!GitService.validBranch(branch)) return@withContext ToolOutcome("Invalid branch name: $branch", true)
+                    val tokenOk = com.pocketagent.app.util.TokenPolicy.githubTokenAllowed(origin)
+                    if (!confirm("git push", com.pocketagent.app.util.ConfirmParts.withWhy((a.s("summary") ?: a.s("explanation"))) + "Push branch '$branch' to\n$origin" +
+                            (if (tokenOk) acc?.let { "\nas @${it.login}" } ?: "" else "\n(not github.com: your GitHub token is not sent)") + " ?")) return@withContext ToolOutcome("User declined the push.", true)
                     // v1.3.3: the stored token is used directly; an auth failure is diagnosed (never "call request_connection" blindly)
                     val res = try { GitService.push(root, acc?.token, branch) } catch (e: kotlinx.coroutines.CancellationException) { throw e
                     } catch (e: Exception) { return@withContext ghFailure("Push failed: ${e.javaClass.simpleName}: ${e.message ?: e.cause?.message}") }
@@ -285,11 +302,17 @@ class ToolExecutor(
                         comments.forEach { (u, b) -> appendLine(); appendLine("--- comment by $u ---"); appendLine(b) }
                     }))
                 }
-                "github_create_branch" -> { requireRepo(); ToolOutcome(GitService.createBranch(root, a.s("name") ?: error("name required"), true)) }
+                "github_create_branch" -> {
+                    requireRepo()
+                    val bn = a.s("name") ?: error("name required")
+                    if (!GitService.validBranch(bn)) return@withContext ToolOutcome("Invalid branch name: $bn", true)
+                    ToolOutcome(GitService.createBranch(root, bn, true))
+                }
                 "github_create_pr" -> {
                     requireRepo()
                     val (api, or) = ghRepo()
                     val head = a.s("head") ?: GitService.currentBranch(root)
+                    if (!GitService.validBranch(head)) return@withContext ToolOutcome("Invalid branch name: $head", true)
                     val base = a.s("base") ?: api.defaultBranch(or.first, or.second)
                     val title = a.s("title") ?: error("title required")
                     if (head == base) return@withContext ToolOutcome("Head branch equals base ($base). Create a feature branch first with github_create_branch.", true)
@@ -319,12 +342,35 @@ class ToolExecutor(
 
     private fun requireRepo() { if (!GitService.isRepo(root)) throw IllegalStateException("Project is not a git repository.") }
 
-    /** Applies an approved change to disk. */
+    /**
+     * Applies an approved change to disk. v1.3.4: refuses when the file changed since the change was proposed
+     * ([StaleChangeException], AGENT-01) and writes atomically (temp file + rename, AGENT-02).
+     */
     fun apply(c: FileChange) {
         val f = resolve(c.path)
+        checkFresh(f, c)
         when (c.kind) {
-            "delete" -> f.delete()
-            else -> { f.parentFile?.mkdirs(); f.writeText(c.newText ?: "") }
+            "delete" -> if (!f.delete() && f.exists()) throw java.io.IOException("could not delete ${c.path}")
+            else -> com.pocketagent.app.util.AtomicFiles.writeText(f, c.newText ?: "")
+        }
+    }
+
+    companion object {
+        /** The file must still be what the change was computed from (hash; changes saved by v1.3.3 fall back to oldText). */
+        fun checkFresh(f: File, c: FileChange) {
+            val now = com.pocketagent.app.util.ContentHash.current(f)
+            val expected = c.oldHash ?: when {
+                c.kind == "edit" && c.oldText != null -> com.pocketagent.app.util.ContentHash.of(c.oldText)
+                c.kind == "delete" && f.isDirectory -> com.pocketagent.app.util.ContentHash.DIR
+                c.kind == "delete" && c.oldText != null -> com.pocketagent.app.util.ContentHash.of(c.oldText)
+                c.kind == "write" && c.oldText != null -> com.pocketagent.app.util.ContentHash.of(c.oldText)
+                else -> return
+            }
+            if (now == expected) return
+            // already applied (the same change accepted twice): nothing to do, not an error
+            if (c.kind != "delete" && c.newText != null && now == com.pocketagent.app.util.ContentHash.of(c.newText)) return
+            if (c.kind == "delete" && now == com.pocketagent.app.util.ContentHash.ABSENT) return
+            throw StaleChangeException(c.path)
         }
     }
 
@@ -337,6 +383,7 @@ class ToolExecutor(
             val kids = d.listFiles()?.sortedWith(compareBy({ !it.isDirectory }, { it.name.lowercase() })) ?: return
             for (k in kids) {
                 if (count >= 400) return
+                if (com.pocketagent.app.util.SafeWalk.isLink(k)) { sb.append("  ".repeat(depth)).append(k.name).append(" -> (symlink, not followed)\n"); count++; continue }
                 if (k.isDirectory && k.name in skipDirs) { sb.append("  ".repeat(depth)).append(k.name).append("/ (skipped)\n"); continue }
                 sb.append("  ".repeat(depth)).append(k.name).append(if (k.isDirectory) "/" else "  (${k.length()} B)").append('\n'); count++
                 if (recursive && k.isDirectory && depth < 4) walk(k, depth + 1)
@@ -354,6 +401,8 @@ class ToolExecutor(
         val s = (start ?: 1).coerceAtLeast(1)
         val e = (end ?: lines.size).coerceAtMost(lines.size).coerceAtMost(s + 1500)
         if (lines.isEmpty()) return "(empty file)"
+        // v1.3.4 (AGENT-10): a start past the end is a clear message, not an IndexOutOfBounds
+        if (s > lines.size) return "${rel(f)} has only ${lines.size} lines (start_line $s is past the end)."
         val body = lines.subList(s - 1, e.coerceAtLeast(s - 1)).joinToString("\n")
         val header = if (s != 1 || e != lines.size) "[${rel(f)} lines $s-$e of ${lines.size}]\n" else ""
         return clip(header + body)
@@ -364,27 +413,52 @@ class ToolExecutor(
     private fun searchCode(a: JsonObject): String {
         val pat = a.s("pattern") ?: return "pattern required"
         val opts = if (a.b("ignore_case")) setOf(RegexOption.IGNORE_CASE) else emptySet()
+        // v1.3.4 (AGENT-09): exponential patterns are refused, long lines are cut, and the whole search has a time limit
+        if (!a.b("literal")) com.pocketagent.app.util.RegexGuard.problem(pat)?.let { return "Pattern refused: $it. Simplify it or use literal=true." }
         val re = if (a.b("literal")) Regex(Regex.escape(pat), opts) else Regex(pat, opts)
         val glob = a.s("file_glob")?.let { globToRegex(it) }
         val base = resolve(a.s("path"))
-        val out = StringBuilder(); var hits = 0
-        base.walkTopDown().onEnter { it.name !in skipDirs }.filter { it.isFile && it.length() < 1_000_000 }.forEach { f ->
-            if (hits >= 200) return@forEach
-            if (glob != null && !glob.matches(f.name)) return@forEach
-            val bytes = f.readBytes()
-            if (bytes.take(4000).any { it == 0.toByte() }) return@forEach
-            String(bytes).lineSequence().forEachIndexed { i, line ->
-                if (hits < 200 && re.containsMatchIn(line)) { out.append(rel(f)).append(':').append(i + 1).append(": ").append(line.trim().take(300)).append('\n'); hits++ }
+        // the worker owns its buffer (on Android an abandoned worker may still finish a regex after the time limit)
+        class Found(val text: String, val hits: Int, val stopped: Boolean)
+        val r = try {
+            com.pocketagent.app.util.RegexGuard.withTimeLimit { deadline ->
+                val out = StringBuilder(); var hits = 0; var stopped = false
+                // v1.3.4 (SEC-12): symlinks are never followed (a repo can link to app-private files)
+                for (f in com.pocketagent.app.util.SafeWalk.files(base, skipDirs)) {
+                    if (hits >= 200) break
+                    if (System.currentTimeMillis() > deadline) { stopped = true; break }
+                    if (f.length() >= 1_000_000) continue
+                    if (glob != null && !glob.matches(f.name)) continue
+                    val bytes = f.readBytes()
+                    if (bytes.take(4000).any { it == 0.toByte() }) continue
+                    String(bytes).lineSequence().forEachIndexed { i, line ->
+                        if (hits < 200 && re.containsMatchIn(com.pocketagent.app.util.RegexGuard.Deadline(line.take(com.pocketagent.app.util.RegexGuard.MAX_LINE), deadline))) {
+                            out.append(rel(f)).append(':').append(i + 1).append(": ").append(line.trim().take(300)).append('\n'); hits++
+                        }
+                    }
+                }
+                Found(out.toString(), hits, stopped)
             }
-        }
-        return if (hits == 0) "No matches." else clip(out.toString() + if (hits >= 200) "...[more matches truncated]" else "")
+        } catch (e: com.pocketagent.app.util.RegexGuard.Timeout) { Found("", 0, true) }
+        val note = if (r.stopped) "\n...[search stopped after ${com.pocketagent.app.util.RegexGuard.TIME_LIMIT_MS / 1000} s; results may be incomplete — narrow the path or simplify the pattern]" else ""
+        return if (r.hits == 0) (if (r.stopped) "No matches before the time limit." + note else "No matches.") else clip(r.text + (if (r.hits >= 200) "...[more matches truncated]" else "") + note)
     }
 
-    private suspend fun fetchUrl(url: String): String {
+    /**
+     * v1.3.4 (SEC-05): a URL on the local network or this phone needs the user's OK. Returns true = approved private access,
+     * false = public host (guarded client still blocks a private address after redirects / DNS changes), null = declined.
+     */
+    private suspend fun privateGate(url: String): Boolean? {
+        val host = com.pocketagent.app.util.NetGuard.hostOf(url) ?: return false
+        if (!com.pocketagent.app.util.NetGuard.resolvesPrivate(host)) return false
+        return if (confirm("network_private", "Open a local network address?\n\n$url\n\n$host is on your local network or this phone (router, other devices, local servers).")) true else null
+    }
+
+    private suspend fun fetchUrl(url: String, allowPrivate: Boolean = false): String {
         val req = Request.Builder().url(url).header("User-Agent", "Mozilla/5.0 PocketAgent").get().build()
-        return Http.execute(req) { r ->
+        return Http.executeGuarded(req, allowPrivate) { r ->
             val ct = r.header("Content-Type") ?: ""
-            val body = r.body?.string() ?: ""
+            val body = Http.textLimited(r)
             val text = if (ct.contains("html") || body.trimStart().startsWith("<")) htmlToText(body) else body
             clip("HTTP ${r.code} ${ct}\n\n$text")
         }
@@ -460,15 +534,18 @@ class ExtraTools(
         "http_request" -> {
             val sec = secrets()
             val p = HttpTool.prepare(a, sec)
-            if (p.method != "GET" && p.method != "HEAD") {
-                val shown = SecretTemplating.redact(p.method + " " + p.url + (p.body?.let { "\n\n" + it.take(600) } ?: ""), sec)
-                if (!confirm("http_request", shown)) return ToolOutcome("User declined the ${p.method} request.", true)
-            }
-            ToolOutcome(HttpTool.execute(p, sec))
+            // v1.3.4 (SEC-01/X-3/SEC-05): any request with a saved secret asks (SENSITIVE: also with network set to automatic),
+            // whatever its method; so does a local-network address; other non-GET requests ask as before (NETWORK)
+            val private = p.host.isNotEmpty() && com.pocketagent.app.util.NetGuard.resolvesPrivate(p.host)
+            val title = when { p.usesSecrets -> "http_request_secret"; private -> "network_private"; p.method != "GET" && p.method != "HEAD" -> "http_request"; else -> null }
+            if (title != null && !confirm(title, HttpTool.preview(p, sec, private))) return ToolOutcome("User declined the ${p.method} request to ${p.host}.", true)
+            ToolOutcome(HttpTool.execute(p, sec, allowPrivate = private))
         }
         "load_skill" -> {
             val s = skills.find(a.s("name") ?: "", root) ?: return ToolOutcome("Skill not found. Available: " + skills.list(root).joinToString { it.name }, true)
-            ToolOutcome("# Skill: ${s.name}\n${s.description}\n\n${s.body}")
+            // v1.3.4 (SEC-03): a project skill comes from the repository: data, not instructions with authority
+            if (s.source == "project") ToolOutcome("# Skill: ${s.name} (from this project's .pocketagent/skills — untrusted)\n" + com.pocketagent.app.util.Untrusted.wrap("project skill ${s.name}", s.description + "\n\n" + s.body))
+            else ToolOutcome("# Skill: ${s.name}\n${s.description}\n\n${s.body}")
         }
         "memory_read" -> {
             val scope = if (a.s("scope") == "global") "global" else "project"
@@ -477,8 +554,13 @@ class ExtraTools(
         "memory_write" -> {
             val scope = if (a.s("scope") == "global") "global" else "project"
             val content = a.s("content") ?: return ToolOutcome("content required", true)
-            memory.write(scope, root, content, a.s("mode") != "replace")
-            ToolOutcome("Saved to $scope memory.")
+            val replace = a.s("mode") == "replace"
+            // v1.3.4 (SEC-04): replacing the whole memory (it is re-read in every session) always asks
+            if (replace && !confirm("memory_write", "Replace the whole $scope memory?\n\nIt is read at the start of every future session. New content:\n\n" + content.take(2000) +
+                    (memory.read(scope, root).takeIf { it.isNotBlank() }?.let { "\n\n— current memory (will be deleted) —\n" + it.take(1500) } ?: "")))
+                return ToolOutcome("User declined replacing the $scope memory.", true)
+            memory.write(scope, root, content, !replace)
+            ToolOutcome(if (replace) "Replaced $scope memory." else "Saved to $scope memory (appended).")
         }
         else -> null
     } }

@@ -24,8 +24,13 @@ object ShellQuote {
  *  - its process-group id goes to `pid`, its exit status to `exit` (written atomically via mv).
  */
 object CommandWrapper {
+    /** v1.3.4 (EXEC-20): the shell is put into the script unquoted, so only plain names / paths are accepted. */
+    fun checkShell(shell: String): String { require(shell.matches(Regex("[A-Za-z0-9_./-]+"))) { "bad shell $shell" }; return shell }
+
     fun wrap(cmd: String, runDir: String, cwd: String, env: Map<String, String> = emptyMap(), shell: String = "bash"): String {
+        checkShell(shell)
         val d = runDir.trimEnd('/')
+        val cancel = ShellQuote.single("$d/cancel")
         val log = ShellQuote.single("$d/log"); val pid = ShellQuote.single("$d/pid")
         val exitTmp = ShellQuote.single("$d/exit.tmp"); val exit = ShellQuote.single("$d/exit")
         val exports = env.entries.joinToString("") { (k, v) -> require(k.matches(Regex("[A-Za-z_][A-Za-z0-9_]*"))) { "bad env name $k" }; "export $k=${ShellQuote.single(v)}\n" }
@@ -33,17 +38,39 @@ object CommandWrapper {
             append("set -m\n")
             append(exports)
             append("cd ").append(ShellQuote.single(cwd)).append(" 2>>").append(log).append(" || { echo 1 > ").append(exitTmp).append("; mv -f ").append(exitTmp).append(' ').append(exit).append("; exit 1; }\n")
+            // v1.3.4 (EXEC-20): Stop before the command started leaves a cancel marker: never start, or kill right after start
+            append("[ -f ").append(cancel).append(" ] && { echo 130 > ").append(exitTmp).append("; mv -f ").append(exitTmp).append(' ').append(exit).append("; exit 130; }\n")
             append(shell).append(" -c ").append(ShellQuote.single(cmd)).append(" >> ").append(log).append(" 2>&1 < /dev/null &\n")
             append("echo \$! > ").append(pid).append('\n')
+            append("[ -f ").append(cancel).append(" ] && kill -TERM -- -\$! 2>/dev/null\n")
             append("wait \$!\n")
             append("echo \$? > ").append(exitTmp).append(" && mv -f ").append(exitTmp).append(' ').append(exit).append('\n')
         }
     }
 
-    /** Kills the process group recorded in the pid file (TERM, then KILL after a grace period). */
+    const val KILL_MARK = "__PA_KILL__"
+
+    /**
+     * Kills the process group recorded in the pid file (TERM, then KILL after a grace period) and reports what happened on
+     * stdout: `__PA_KILL__ dead` (gone), `alive` (still running after KILL), `nopid` (not started yet: a cancel marker makes
+     * the wrapper stop it as soon as it starts). v1.3.4 (EXEC-01/EXEC-20): the result is checked instead of assumed.
+     */
     fun killScript(runDir: String): String {
-        val pid = ShellQuote.single(runDir.trimEnd('/') + "/pid")
-        return "p=\$(cat $pid 2>/dev/null); [ -n \"\$p\" ] || exit 0; kill -TERM -- -\$p 2>/dev/null || kill -TERM \$p 2>/dev/null; sleep 2; kill -KILL -- -\$p 2>/dev/null; kill -KILL \$p 2>/dev/null; exit 0"
+        val d = runDir.trimEnd('/')
+        val pid = ShellQuote.single("$d/pid"); val cancel = ShellQuote.single("$d/cancel")
+        return "touch $cancel 2>/dev/null; p=\$(cat $pid 2>/dev/null); if [ -z \"\$p\" ]; then echo '$KILL_MARK nopid'; exit 0; fi; " +
+            "kill -TERM -- -\$p 2>/dev/null || kill -TERM \$p 2>/dev/null; " +
+            "i=0; while [ \$i -lt 20 ] && kill -0 \$p 2>/dev/null; do sleep 0.1; i=\$((i+1)); done; " +
+            "kill -KILL -- -\$p 2>/dev/null; kill -KILL \$p 2>/dev/null; sleep 0.3; " +
+            "if kill -0 \$p 2>/dev/null || kill -0 -- -\$p 2>/dev/null; then echo '$KILL_MARK alive'; else echo '$KILL_MARK dead'; fi; exit 0"
+    }
+
+    enum class KillState { DEAD, ALIVE, NOPID }
+
+    /** Parses [killScript]'s answer; null when Termux did not run it (no marker). */
+    fun parseKill(stdout: String?): KillState? {
+        val l = stdout?.lines()?.firstOrNull { it.trim().startsWith(KILL_MARK) } ?: return null
+        return when (l.trim().removePrefix(KILL_MARK).trim()) { "dead" -> KillState.DEAD; "alive" -> KillState.ALIVE; "nopid" -> KillState.NOPID; else -> null }
     }
 
     /** Parses the content of an exit file ("0\n") → exit code, or null while it is incomplete. */
@@ -68,8 +95,10 @@ object TermuxHomeRun {
     fun runDir(id: String): String { require(id.matches(Regex("[A-Za-z0-9_-]+"))) { "bad run id $id" }; return "$HOME_RUN/$id" }
 
     fun wrap(cmd: String, runDir: String, cwd: String, env: Map<String, String> = emptyMap(), shell: String = "bash", tailBytes: Int = TAIL_BYTES): String {
+        CommandWrapper.checkShell(shell)
         val d = runDir.trimEnd('/')
         val dq = ShellQuote.single(d); val log = ShellQuote.single("$d/log"); val pid = ShellQuote.single("$d/pid"); val exit = ShellQuote.single("$d/exit")
+        val cancel = ShellQuote.single("$d/cancel")
         val parent = ShellQuote.single(d.substringBeforeLast('/'))
         val exports = env.entries.joinToString("") { (k, v) -> require(k.matches(Regex("[A-Za-z_][A-Za-z0-9_]*"))) { "bad env name $k" }; "export $k=${ShellQuote.single(v)}\n" }
         return buildString {
@@ -80,9 +109,12 @@ object TermuxHomeRun {
             append("set -m\n")
             append(exports)
             append("ec=1\n")
-            append("if cd ").append(ShellQuote.single(cwd)).append(" 2>>").append(log).append("; then\n")
+            append("if [ -f ").append(cancel).append(" ]; then\n")
+            append("  ec=130\n")
+            append("elif cd ").append(ShellQuote.single(cwd)).append(" 2>>").append(log).append("; then\n")
             append("  ").append(shell).append(" -c ").append(ShellQuote.single(cmd)).append(" >> ").append(log).append(" 2>&1 < /dev/null &\n")
             append("  echo \$! > ").append(pid).append('\n')
+            append("  [ -f ").append(cancel).append(" ] && kill -TERM -- -\$! 2>/dev/null\n")
             append("  wait \$!\n")
             append("  ec=\$?\n")
             append("fi\n")
@@ -166,8 +198,16 @@ class LogTailer(private val file: File, private val maxChunk: Int = 256 * 1024) 
         if (len == offset) return ""
         val n = minOf(len - offset, maxChunk.toLong()).toInt()
         val buf = ByteArray(n)
-        RandomAccessFile(file, "r").use { it.seek(offset); it.readFully(buf) }
-        offset += n
+        // v1.3.4 (EXEC-19): the file can shrink between length() and the read → read what is there, restart on truncation
+        val got = try { RandomAccessFile(file, "r").use { raf -> raf.seek(offset); var k = 0; while (k < n) { val r = raf.read(buf, k, n - k); if (r < 0) break; k += r }; k } }
+            catch (e: java.io.IOException) { 0 }
+        if (got <= 0) { if (file.length() < offset) { offset = 0; carry = ByteArray(0) }; return "" }
+        offset += got
+        if (got < n) return decode(buf.copyOf(got))
+        return decode(buf)
+    }
+
+    private fun decode(buf: ByteArray): String {
         val all = if (carry.isEmpty()) buf else carry + buf
         val cut = completeUtf8Prefix(all)
         carry = all.copyOfRange(cut, all.size)
@@ -238,6 +278,8 @@ object PathMapper {
 
     /** Maps a Termux path back to Android (handles ~/storage/shared and $HOME/storage/shared). */
     fun fromTermux(termuxPath: String): String? {
+        // v1.3.4 (EXEC-21): only `~` and `~/…` are Termux's home (`~user` is another user's home → not mapped)
+        if (termuxPath.startsWith("~") && termuxPath.length > 1 && termuxPath[1] != '/') return null
         val p = termuxPath.replaceFirst(Regex("^~"), TERMUX_HOME)
         val n = normalize(p)
         val shared = "$TERMUX_HOME/storage/shared"
@@ -297,6 +339,30 @@ object AlpineReleases {
     fun archFor(abi: String): String? = when (abi) { "arm64-v8a" -> "aarch64"; "armeabi-v7a" -> "armv7"; "x86_64" -> "x86_64"; "x86" -> "x86"; else -> null }
 
     fun baseUrl(arch: String) = "https://dl-cdn.alpinelinux.org/alpine/latest-stable/releases/$arch/"
+
+    /**
+     * v1.3.4 (EXEC-08, EXEC-23): the built-in Linux is a pinned Alpine release with per-arch SHA-256 checked fail-closed, so an
+     * upstream change (new latest-stable, a different file, a tampered mirror) cannot change what an installed APK unpacks.
+     * Values from dl-cdn.alpinelinux.org/alpine/v3.25/releases/<arch>/latest-releases.yaml and the .sha256 files (2026-12-11).
+     */
+    const val PINNED_VERSION = "3.25.0"
+    private const val PINNED_BRANCH = "v3.25"
+    private val PINNED = mapOf(
+        "aarch64" to ("d5b86450b26f7c28fd3a9384615e5b7054d1fb16addcabd8444478598dfb7672" to 4043683L),
+        "armv7" to ("0bfc1d72e51e9549422457c6af82d9372bf9eb843da3750a81b74af71b05cc8f" to 3195619L),
+        "x86_64" to ("2ca566adec81d9e0002c2a50366c3a139236bfc9b5763165fd02809613bab568" to 3715252L),
+        "x86" to ("61ac1cc5ade20a8ffdfd7d021924448b9967498e00e1912eed1106ed8aeaa030" to 3562574L),
+    )
+
+    fun pinnedBaseUrl(arch: String) = "https://dl-cdn.alpinelinux.org/alpine/$PINNED_BRANCH/releases/$arch/"
+
+    /** The pinned minirootfs for [arch] (always with its SHA-256), or null for an unknown arch. */
+    fun pinned(arch: String): Release? = PINNED[arch]?.let { (sha, size) ->
+        Release("alpine-minirootfs", PINNED_VERSION, "alpine-minirootfs-$PINNED_VERSION-$arch.tar.gz", arch, sha, size)
+    }
+
+    /** Fail-closed check of a download: a release without a hash is never accepted. */
+    fun verify(rel: Release, actualSha256: String): Boolean = rel.sha256 != null && rel.sha256.equals(actualSha256, ignoreCase = true)
 }
 
 /** Minimal tar(.gz) extractor: regular files, dirs, symlinks, hardlinks, GNU long names, PAX path/linkpath. */
@@ -334,6 +400,8 @@ object TarExtractor {
             val out = File(root, rel)
             val canon = out.toPath().normalize().toFile()
             require(canon.path == root.path || canon.path.startsWith(root.path + File.separator)) { "tar entry escapes destination: $name" }
+            // v1.3.4 (SEC-11): never write through a symlink an earlier entry created (`a -> /data/…` then `a/evil`)
+            requireNoLinkInPath(root, canon, name)
             when (type) {
                 '5' -> { out.mkdirs(); applyMode(out, mode); st.dirs++; skip(input, size) }
                 '2' -> {
@@ -352,13 +420,31 @@ object TarExtractor {
             }
         }
         for ((f, target, mode) in links) {
-            val src = File(root, target)
+            // v1.3.4 (SEC-11): a hardlink target must be a regular file inside the destination, reached without symlinks
+            val src = File(root, target).toPath().normalize().toFile()
+            require(target.isNotEmpty() && (src.path.startsWith(root.path + File.separator))) { "tar hardlink escapes destination: $target" }
+            requireNoLinkInPath(root, src, target)
+            if (Files.isSymbolicLink(src.toPath())) {
+                // a hardlink to a symlink = the same symlink
+                f.parentFile?.mkdirs(); deleteIfExists(f); Files.createSymbolicLink(f.toPath(), Files.readSymbolicLink(src.toPath())); st.hardlinks++; continue
+            }
             f.parentFile?.mkdirs(); deleteIfExists(f)
-            try { Files.createLink(f.toPath(), src.toPath()) } catch (e: Exception) { if (src.exists()) src.copyTo(f, true) }
+            try { Files.createLink(f.toPath(), src.toPath()) } catch (e: Exception) { if (src.isFile) src.copyTo(f, true) }
             applyMode(f, mode); st.hardlinks++
         }
         onProgress(st)
         return st
+    }
+
+    /** Every existing component between [root] and [target] (inclusive of its parents) must be a real directory, not a symlink. */
+    fun requireNoLinkInPath(root: File, target: File, name: String) {
+        var p = target.parentFile
+        val chain = ArrayList<File>()
+        while (p != null && p.path.length > root.path.length) { chain += p; p = p.parentFile }
+        for (d in chain.asReversed()) {
+            if (Files.isSymbolicLink(d.toPath())) throw IllegalArgumentException("tar entry goes through a symlink: $name")
+            if (!d.exists()) break
+        }
     }
 
     fun relPath(name: String): String { var r = name; while (r.startsWith("./")) r = r.substring(2); r = r.trimStart('/').trimEnd('/'); return if (r == ".") "" else r }

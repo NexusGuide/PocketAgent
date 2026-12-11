@@ -150,7 +150,8 @@ fun ChatScreen(nav: NavController, chatId: Long) {
         lastUser != null && Bidi.hasRtl(lastUser) && context.resources.configuration.locales[0]?.language != "fa"
     }
     // approvals of this chat are shown inline (not as a dialog) while it is on screen
-    val confirmReq by app.agent.confirm.collectAsStateWithLifecycle()
+    val confirmQueue by app.agent.confirmQueue.collectAsStateWithLifecycle()
+    val confirmReq = confirmQueue.firstOrNull { it.chatId == chatId }
     DisposableEffect(chatId) {
         app.agent.visibleChat.value = chatId
         onDispose { if (app.agent.visibleChat.value == chatId) app.agent.visibleChat.value = null }

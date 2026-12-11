@@ -81,6 +81,8 @@ object PermPolicy {
         "install_package" -> PermKind.INSTALL
         "git push", "Pull Request" -> PermKind.PUSH
         "http_request" -> PermKind.NETWORK
+        // v1.3.4: saved secrets leaving the phone, local-network access and replacing memory always ask (SEC-01, X-3, SEC-05, SEC-04)
+        "http_request_secret", "network_private", "memory_write" -> PermKind.SENSITIVE
         else -> PermKind.COMMAND
     }
 

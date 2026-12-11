@@ -355,6 +355,8 @@ private fun CodeHome(nav: NavController) {
     var toDelete by remember { mutableStateOf<String?>(null) }
     var query by remember { mutableStateOf("") }
     LaunchedEffect(Unit) { app.projects.refresh() }
+    var storageLost by remember { mutableStateOf(app.projects.storageAccessLost) }
+    androidx.lifecycle.compose.LifecycleResumeEffect(Unit) { storageLost = app.projects.storageAccessLost; app.projects.refresh(); onPauseOrDispose { } }
     val shown = projects.filter { query.isBlank() || it.contains(query, true) }
 
     Box(Modifier.fillMaxSize()) {
@@ -371,6 +373,20 @@ private fun CodeHome(nav: NavController) {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     PillButton(stringResource(R.string.new_project), { showCreate = true }, style = PillStyle.PRIMARY, icon = Icons.Default.Add)
                     PillButton(stringResource(R.string.clone), { nav.navigate("github") }, icon = Icons.Default.Share)
+                }
+            }
+            // v1.3.4 (PROJ-03): shared-storage projects are hidden because "All files access" was taken away
+            if (storageLost) item {
+                GlassCard(Modifier.fillMaxWidth(), radius = 18.dp) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(stringResource(R.string.storage_lost_title), style = MaterialTheme.typography.titleSmall)
+                        Text(stringResource(R.string.storage_lost_body), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        PillButton(stringResource(R.string.allow_all_files), {
+                            if (android.os.Build.VERSION.SDK_INT >= 30) try { context.startActivity(Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, android.net.Uri.parse("package:" + context.packageName))) }
+                                catch (_: Exception) { runCatching { context.startActivity(Intent(android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)) } }
+                            else nav.navigate("execution")
+                        }, style = PillStyle.PRIMARY, small = true)
+                    }
                 }
             }
             if (projects.isEmpty()) item {

@@ -1,7 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <plurals name="notif_files_changed">
-        <item quantity="one">%1$d فایل تغییر کرد</item>
-        <item quantity="other">%1$d فایل تغییر کرد</item>
+        <item quantity="one">%1$d file changed</item>
+        <item quantity="other">%1$d files changed</item>
+    </plurals>
+    <plurals name="notif_commands_running">
+        <item quantity="one">%1$d command running</item>
+        <item quantity="other">%1$d commands running</item>
     </plurals>
 </resources>

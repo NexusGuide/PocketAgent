@@ -1,11 +1,11 @@
-# Pocket Agent (پاکت ایجنت) — v1.2
+# Pocket Agent (پاکت ایجنت) — v1.3.4
 
 An AI coding agent and editor for Android, modelled on Cursor. It runs on the phone, and the user brings their own API keys.
 
-- Package: `com.pocketagent.app` · versionName `1.2` · versionCode `4` (installs over v0.1–v1.1, same signing key)
-- minSdk 26 · targetSdk/compileSdk 34 · Kotlin 1.9.24 · Jetpack Compose (BOM 2024.06.00) · Material 3
-- UI: Persian (default resources, full RTL) and English (`values-en`). Language follows the system by default; onboarding and Settings → Language offer a choice. All strings come from `tools/gen_strings.py`.
-- Signed APK: `dist/PocketAgent-v1.2.apk` (≈15.2 MB; earlier versions kept in `dist/`). What's new: see `CHANGELOG.md`.
+- Package: `com.pocketagent.app` · versionName `1.3.4` · versionCode `9` (installs over v0.1–v1.3.3, same signing key)
+- minSdk 26 · targetSdk/compileSdk 35 · Kotlin 1.9.24 · Jetpack Compose (BOM 2024.06.00) · Material 3
+- UI: Persian (`values-fa`, full RTL, the app's default language setting) and English (`values`, the fallback for every other system language since v1.3.4). Onboarding and Settings → Language offer a choice. A unit test keeps both string files in sync.
+- Signed APK: `releases/PocketAgent-v1.3.4.apk` (linked from the GitHub pre-release `v1.3.4`). What's new: see `CHANGELOG.md`. Security model and build: `BUILD_NOTES.md`.
 
 ## New in v1.1
 
@@ -59,7 +59,7 @@ Status legend: ✅ verified by JVM unit tests in the sandbox · 🟡 compiled an
 ### Phase 4
 | # | Feature | Details | Status |
 |---|---|---|---|
-| 4 | **Skills** | Built-in (fix-github-issue, write-tests, refactor, code-review), app-wide (`filesDir/skills/*.md`) and per-project (`.pocketagent/skills/*.md`) skills, with front matter `name` and `description`. The project version overrides the app version, which overrides the built-in. The list goes into the system prompt and the agent loads one with `load_skill`. There is a UI to create, edit and delete them. | ✅ core / 🟡 UI |
+| 4 | **Skills** | Built-in (fix-github-issue, write-tests, refactor, code-review), app-wide (`filesDir/skills/*.md`) and per-project (`.pocketagent/skills/*.md`) skills, with front matter `name` and `description`. Since v1.3.4 a project skill can no longer replace a built-in or app skill of the same name (it comes from the repository, so it is shown to the model as untrusted content); app skills still override built-ins. The list goes into the system prompt and the agent loads one with `load_skill`. There is a UI to create, edit and delete them. | ✅ core / 🟡 UI |
 | 5 | **Memory** | Global (`filesDir/memory.md`) and project (`.pocketagent/memory.md`) memory. Tools: `memory_read` and `memory_write` (append or replace). Memory is injected into the system prompt and can be viewed and edited in the UI. | ✅ core / 🟡 UI |
 | 6 | **Multi-agent** | `spawn_subagent(task, mode)` runs a child loop with its own in-memory context on the same project. Several spawns in one turn run in parallel, capped at 3 by a semaphore. A sub-agent's mode is never more permissive than its parent's, and sub-agents cannot spawn. A sub-agent's file edits show up as diff cards in the parent chat. A progress card in the chat shows state, steps and current tool. | 🟡 |
 | 7 | **Background runs** | `AgentService` is a foreground service of type `dataSync`. Its ongoing notification shows the running chats and their status, with a **Stop** action. It stops itself when idle. The app asks for `POST_NOTIFICATIONS` on Android 13+. An "awaiting approval" notification appears when the app is in the background. | 🟡 |
@@ -114,7 +114,7 @@ app/src/main/java/com/pocketagent/app/
 ```
 
 ## Build
-See `BUILD_NOTES.md`. In short: `/workspace/tools/build.sh testReleaseUnitTest assembleRelease` (run detached), then copy `app/build/outputs/apk/release/app-release.apk` to `dist/PocketAgent-v1.1.apk`.
+Any machine with JDK 17 and the Android SDK: `./gradlew testReleaseUnitTest lintRelease assembleRelease` (CI does the same in `.github/workflows/ci.yml`, unsigned). Release signing reads `keystore/keystore.properties` (template: `keystore/keystore.properties.example`) or `PA_KEYSTORE_*` environment variables. Machine-specific settings (custom aapt2, proxy) go in `~/.gradle/gradle.properties`. Instrumented tests: `./gradlew connectedDebugAndroidTest` on a device. Details: `BUILD_NOTES.md`.
 
 ## v1.1 status (honest)
 - Verified in the sandbox: clean build; **27/27 JVM tests** pass (15 `CoreTest` + 12 `ExecTest`: shell quoting round-trip through real bash, the wrapper producing log/pid/exit, process-group kill, live tailing of a running wrapper, UTF-8-split tailing, path mapping, Alpine yaml for aarch64/armv7/x86_64, tar extraction of GNU/PAX fixtures and of the real Alpine 3.25 aarch64 minirootfs, Termux classification, package commands, ANSI parsing, agent tool wiring for install_package/keep_running/stop_process). APK signed with the same key (cert SHA-256 `98:06:47:…:92:8a`), aapt2 shows versionCode 3 / versionName 1.1, native code arm64-v8a, armeabi-v7a, x86_64.

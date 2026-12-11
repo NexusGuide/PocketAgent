@@ -42,6 +42,8 @@ data class LlmMessage(
     val toolCallId: String? = null,
     val toolName: String? = null,
     val images: List<ImagePart> = emptyList(),
+    /** v1.3.4 (LLM-02): a tool result that is an error (Anthropic tool_result is_error). */
+    val isError: Boolean = false,
 )
 
 data class ToolSpec(val name: String, val description: String, val parameters: JsonObject)

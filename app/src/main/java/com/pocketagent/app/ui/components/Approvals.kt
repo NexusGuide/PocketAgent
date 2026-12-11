@@ -145,15 +145,15 @@ fun ConfirmRequestCard(c: ConfirmRequest, modifier: Modifier = Modifier) {
             c.kind?.let { k -> Text(stringResource(R.string.perm_asking_because, com.pocketagent.app.ui.screens.permKindLabel(k)),
                 style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                PillButton(stringResource(R.string.approve_cancel), { app.agent.answerConfirm(false) }, style = PillStyle.GHOST, small = true)
-                PillButton(stringResource(if (isCmd) R.string.approve_run else R.string.approve_ok), { app.agent.answerConfirm(true) }, style = PillStyle.PRIMARY, small = true)
+                PillButton(stringResource(R.string.approve_cancel), { app.agent.answerConfirm(false, c) }, style = PillStyle.GHOST, small = true)
+                PillButton(stringResource(if (isCmd) R.string.approve_run else R.string.approve_ok), { app.agent.answerConfirm(true, c) }, style = PillStyle.PRIMARY, small = true)
             }
             c.kind?.let { k ->
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                    if (k.toggle) TextButton(onClick = { app.agent.confirmAllowing(k, c.chatId, always = true) }, contentPadding = PaddingValues(horizontal = 6.dp)) {
+                    if (k.toggle) TextButton(onClick = { app.agent.confirmAllowing(k, c.chatId, always = true, req = c) }, contentPadding = PaddingValues(horizontal = 6.dp)) {
                         Text(stringResource(R.string.perm_always_kind), fontSize = 12.sp)
                     }
-                    if (c.chatId != null) TextButton(onClick = { app.agent.confirmAllowing(k, c.chatId, always = false) }, contentPadding = PaddingValues(horizontal = 6.dp)) {
+                    if (c.chatId != null) TextButton(onClick = { app.agent.confirmAllowing(k, c.chatId, always = false, req = c) }, contentPadding = PaddingValues(horizontal = 6.dp)) {
                         Text(stringResource(R.string.perm_allow_chat), fontSize = 12.sp)
                     }
                 }

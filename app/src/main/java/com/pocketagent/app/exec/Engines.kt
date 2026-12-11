@@ -25,6 +25,9 @@ import java.util.concurrent.atomic.AtomicInteger
 
 enum class EngineKind { TERMUX, BUILTIN }
 
+/** v1.3.4 (EXEC-13): how long the setup wizard waits for Termux to answer. */
+const val WAIT_BUDGET_MS = 120_000L
+
 data class RunInfo(
     val id: String, val project: String?, val cmd: String, val engine: EngineKind?, val source: String,
     val keepRunning: Boolean, val startedAt: Long = System.currentTimeMillis(),
@@ -98,7 +101,8 @@ class ExecManager(private val context: Context, private val settings: SettingsSt
         val pref = settings.state.value.engine
         val t = termuxStatus().ready
         return when (pref) {
-            "termux" -> if (termux.isInstalled()) EngineKind.TERMUX else null
+            // v1.3.4 (EXEC-11): Termux counts only with its RUN_COMMAND permission (otherwise every command would fail)
+            "termux" -> if (termux.isInstalled() && termux.hasPermission()) EngineKind.TERMUX else null
             "builtin" -> if (builtin.available) EngineKind.BUILTIN else null
             else -> if (t) EngineKind.TERMUX else if (builtin.available) EngineKind.BUILTIN else null
         }
@@ -124,18 +128,25 @@ class ExecManager(private val context: Context, private val settings: SettingsSt
         return r
     }
 
-    /** Once per process: if Termux is installed and permitted but not marked connected (e.g. after upgrading), probe it quietly. */
-    @Volatile private var probed = false
+    /**
+     * If Termux is installed and permitted but not marked connected (e.g. after upgrading or setting it up in Termux), probe it
+     * quietly. v1.3.4 (EXEC-12): again on every return to the app, at most once a minute (it used to be once per process).
+     */
+    @Volatile private var probedAt = 0L
     fun autoProbe() {
-        if (probed) return; probed = true
+        val now = System.currentTimeMillis()
+        if (now - probedAt < 60_000) return; probedAt = now
         if (termux.isInstalled() && termux.hasPermission() && !settings.state.value.termuxConnected) scope.launch { runCatching { testTermux() } }
     }
 
     /** Polls testTermux until it succeeds (user is toggling allow-external-apps in Termux) or [attempts] run out. */
-    suspend fun waitForTermux(attempts: Int = 40, everyMs: Long = 3000, onAttempt: (Int, CmdResult) -> Unit = { _, _ -> }): Boolean {
-        repeat(attempts) { i ->
+    suspend fun waitForTermux(attempts: Int = 40, everyMs: Long = 3000, budgetMs: Long = WAIT_BUDGET_MS, onAttempt: (Int, CmdResult) -> Unit = { _, _ -> }): Boolean {
+        // v1.3.4 (EXEC-13): a real time budget (the wizard promises ~2 minutes; 40 slow attempts used to take up to 12)
+        val end = System.currentTimeMillis() + budgetMs
+        for (i in 0 until attempts) {
             val r = testTermux(); onAttempt(i + 1, r)
             if (settings.state.value.termuxConnected) return true
+            if (System.currentTimeMillis() + everyMs >= end) return false
             delay(everyMs)
         }
         return false
@@ -154,14 +165,19 @@ class ExecManager(private val context: Context, private val settings: SettingsSt
      */
     suspend fun run(project: String?, cmd: String, cwdHost: File?, timeoutSec: Int, keepRunning: Boolean = false, source: String = "user",
                     engine: EngineKind? = activeEngine(), detachAfterSec: Int = 15, chatId: Long? = null, onStart: (String) -> Unit = {}, onChunk: (String) -> Unit = {}): Pair<String, CmdResult> {
-        val id = UUID.randomUUID().toString().take(8)
+        // v1.3.4 (EXEC-06): 16 hex digits (64 bits) instead of 8 characters
+        val id = UUID.randomUUID().toString().replace("-", "").take(16)
         val started = System.currentTimeMillis()
         val info = RunInfo(id, project, cmd, engine, source, keepRunning)
         val buf = OutputBuffer(); buffers[id] = buf
         val cancel = CompletableDeferred<Unit>(); cancels[id] = cancel
         runs.update { (listOf(info) + it).take(40) }
+        // v1.3.4 (EXEC-18): output of runs that fell off the 40-run list is dropped too
+        runs.value.map { it.id }.toSet().let { keep -> buffers.keys.retainAll(keep + id) }
         onStart(id)
-        val emit: (String) -> Unit = { s -> if (s.isNotEmpty()) { buf.append(s); tick.value = tick.value + 1; onChunk(s) } }
+        // v1.3.4 (EXEC-16): a run (also keep_running / Terminal tab) keeps the foreground service, so Android does not kill it
+        runCatching { com.pocketagent.app.service.AgentService.ensureStarted(context) }
+        val emit: (String) -> Unit = { s -> if (s.isNotEmpty()) { buf.append(s); tick.update { it + 1 }; onChunk(s) } }
 
         val job = scope.async {
             try {
@@ -177,7 +193,7 @@ class ExecManager(private val context: Context, private val settings: SettingsSt
             val state = when { cancel.isCompleted && r?.error?.startsWith("Timed out") != true -> "cancelled"; r == null -> "failed"; r.error?.startsWith("Timed out") == true -> "timeout"; r.ok -> "done"; else -> "failed" }
             runs.update { l -> l.map { if (it.id == id) it.copy(state = state, exitCode = r?.exitCode, error = r?.error ?: t?.message) else it } }
             if (engine == EngineKind.TERMUX && state != "cancelled") noteTermuxResult(r, buf.toString().takeLast(6000), chatId)
-            cancels.remove(id); tick.value = tick.value + 1
+            cancels.remove(id); tick.update { it + 1 }
         }
         if (keepRunning) {
             val r = withTimeoutOrNull(detachAfterSec * 1000L) { job.await() }
@@ -272,10 +288,11 @@ class ExecManager(private val context: Context, private val settings: SettingsSt
                     if (System.currentTimeMillis() - killedAt > 6000) { poller.cancelAndJoin(); result = CmdResult("", "", null, killedFor) }
                     continue
                 }
-                if (cancel.isCompleted) { killedFor = "Cancelled"; killedAt = System.currentTimeMillis(); termux.sendBackground(CommandWrapper.killScript(tDir), TermuxRunner.HOME); continue }
-                if (!keep && System.currentTimeMillis() - start > timeoutSec * 1000L) {
-                    killedFor = "Timed out after ${timeoutSec}s (process killed)"; killedAt = System.currentTimeMillis()
-                    termux.sendBackground(CommandWrapper.killScript(tDir), TermuxRunner.HOME); continue
+                if (cancel.isCompleted || (!keep && System.currentTimeMillis() - start > timeoutSec * 1000L)) {
+                    val why = if (cancel.isCompleted) "Cancelled" else "Timed out after ${timeoutSec}s"
+                    // v1.3.4 (EXEC-01): the kill's own answer is checked; "may still be running" is said instead of assumed dead
+                    killedFor = why + killNote(termuxKill(tDir))
+                    killedAt = System.currentTimeMillis(); continue
                 }
                 if (!answeredF.get() && !runningF.get() && System.currentTimeMillis() - sentAt > 12_000) {
                     if (!woke && com.pocketagent.app.PocketAgentApp.instance.agent.appInForeground) {
@@ -324,6 +341,10 @@ class ExecManager(private val context: Context, private val settings: SettingsSt
                     if (r?.error != null) {
                         delay(500); emit(tailer.drain())
                         if (!exitF.exists()) result = CmdResult("", "", r.exitCode, r.error + (r.stderr.trim().takeIf { it.isNotEmpty() }?.let { "\n$it" } ?: ""))
+                    } else if (started && !exitF.exists() && System.currentTimeMillis() - answeredAt > 8000) {
+                        // v1.3.4 (EXEC-03): Termux says the wrapper ended but the exit file never appeared: end with what we know
+                        emit(tailer.drain())
+                        result = CmdResult("", "", r?.exitCode, if (r?.exitCode == null) "The command ended but its exit status could not be read from the shared folder." else null)
                     } else if (!started && System.currentTimeMillis() - answeredAt > 3000) {
                         // Termux ran our wrapper but nothing reached the shared folder → it cannot write there
                         result = CmdResult("", "", r?.exitCode, com.pocketagent.app.termux.TermuxIssues.M_NO_OUTPUT +
@@ -332,10 +353,11 @@ class ExecManager(private val context: Context, private val settings: SettingsSt
                     }
                 }
                 if (result != null) break
-                if (cancel.isCompleted) { termux.sendBackground(CommandWrapper.killScript(tDir), TermuxRunner.HOME); delay(800); emit(tailer.drain()); result = CmdResult("", "", null, "Cancelled"); break }
-                if (!keep && System.currentTimeMillis() - start > timeoutSec * 1000L) {
-                    termux.sendBackground(CommandWrapper.killScript(tDir), TermuxRunner.HOME); delay(800); emit(tailer.drain())
-                    result = CmdResult("", "", null, "Timed out after ${timeoutSec}s (process killed)"); break
+                if (cancel.isCompleted || (!keep && System.currentTimeMillis() - start > timeoutSec * 1000L)) {
+                    val why = if (cancel.isCompleted) "Cancelled" else "Timed out after ${timeoutSec}s"
+                    val k = termuxKill(tDir)
+                    delay(300); emit(tailer.drain())
+                    result = CmdResult("", "", null, why + killNote(k)); break
                 }
                 if (!started && !termRes.isCompleted && System.currentTimeMillis() - sentAt > 10_000) {
                     if (!woke && com.pocketagent.app.PocketAgentApp.instance.agent.appInForeground) {
@@ -351,14 +373,24 @@ class ExecManager(private val context: Context, private val settings: SettingsSt
                     }
                 }
             }
-        } finally { if (!keep || result != null) scope.launch { delay(5000); hostDir.deleteRecursively() } }
+        } finally {
+            // v1.3.4 (EXEC-02): the folder is removed once the command really ended (exit file), else much later
+            if (!keep || result != null) scope.launch { delay(if (exitF.exists()) 5000 else 120_000); hostDir.deleteRecursively() }
+        }
         return result!!
     }
 
-    private suspend fun <T> select2(d: Deferred<T>, cancel: CompletableDeferred<Unit>): T? = coroutineScope {
-        val w = async { cancel.await(); null }
-        val r = kotlinx.coroutines.selects.select<T?> { d.onAwait { it }; w.onAwait { it } }
-        w.cancel(); if (r == null) d.cancel(); r
+    /** Runs the checked kill script through RUN_COMMAND and returns what it found (null = Termux did not answer). */
+    private suspend fun termuxKill(tDir: String): CommandWrapper.KillState? {
+        val r = termux.run(CommandWrapper.killScript(tDir), TermuxRunner.HOME, 15)
+        return CommandWrapper.parseKill(r.stdout)
+    }
+
+    private fun killNote(k: CommandWrapper.KillState?): String = when (k) {
+        CommandWrapper.KillState.DEAD -> " (process killed)"
+        CommandWrapper.KillState.NOPID -> " (stopped before it started)"
+        CommandWrapper.KillState.ALIVE -> " — the process did not stop and may still be running in Termux (check with `ps` in Termux)"
+        null -> " — Termux did not confirm the kill; the process may still be running in Termux"
     }
 
     // ------------------------------------------------------------------ built-in
@@ -370,6 +402,11 @@ class ExecManager(private val context: Context, private val settings: SettingsSt
             builtin.install { emit("[$it]\n") }
         }
         val pb = builtin.processBuilder(cmd, cwdHost)
+        builtin.activeRuns.incrementAndGet()
+        try { return runBuiltinProcess(pb, timeoutSec, keep, cancel, emit) } finally { builtin.activeRuns.decrementAndGet() }
+    }
+
+    private suspend fun runBuiltinProcess(pb: ProcessBuilder, timeoutSec: Int, keep: Boolean, cancel: CompletableDeferred<Unit>, emit: (String) -> Unit): CmdResult {
         val p = withContext(Dispatchers.IO) { pb.redirectErrorStream(true).start() }
         val reader = scope.launch {
             val buf = ByteArray(8192); var carry = ByteArray(0)
@@ -388,15 +425,36 @@ class ExecManager(private val context: Context, private val settings: SettingsSt
         val start = System.currentTimeMillis()
         while (true) {
             if (!p.isAlive) break
-            if (cancel.isCompleted) { kill(p); reader.join(); return CmdResult("", "", null, "Cancelled") }
-            if (!keep && System.currentTimeMillis() - start > timeoutSec * 1000L) { kill(p); reader.join(); return CmdResult("", "", null, "Timed out after ${timeoutSec}s (process killed)") }
+            // v1.3.4 (EXEC-04): the whole process tree is stopped and the reader wait is bounded (a child holding the pipe
+            // no longer makes Stop hang)
+            if (cancel.isCompleted) { val left = kill(p); withTimeoutOrNull(3000) { reader.join() }; reader.cancel(); return CmdResult("", "", null, "Cancelled" + treeNote(left)) }
+            if (!keep && System.currentTimeMillis() - start > timeoutSec * 1000L) { val left = kill(p); withTimeoutOrNull(3000) { reader.join() }; reader.cancel(); return CmdResult("", "", null, "Timed out after ${timeoutSec}s" + treeNote(left)) }
             delay(200)
         }
         withTimeoutOrNull(3000) { reader.join() }
         return CmdResult("", "", p.exitValue())
     }
 
-    private suspend fun kill(p: Process) { p.destroy(); repeat(20) { if (!p.isAlive) return; delay(100) }; p.destroyForcibly() }
+    private fun treeNote(left: Int) = if (left == 0) " (process killed)" else " ($left child process${if (left > 1) "es" else ""} could not be stopped)"
+
+    /**
+     * Stops proot and everything it started: the descendants are collected from /proc while proot is still their parent
+     * (once it dies they are re-parented and lost), proot gets TERM (with --kill-on-exit it kills its tracees), then every
+     * survivor gets KILL. Returns how many processes are still alive.
+     */
+    private suspend fun kill(p: Process): Int = withContext(Dispatchers.IO) {
+        val pid = com.pocketagent.app.util.ProcTree.pidOf(p)
+        val tree = HashSet<Int>()
+        fun collect() { if (pid != null) tree += com.pocketagent.app.util.ProcTree.descendants(pid, com.pocketagent.app.util.ProcTree.snapshot()) }
+        collect()
+        p.destroy()
+        repeat(20) { if (!p.isAlive) return@repeat; collect(); delay(100) }
+        if (p.isAlive) { collect(); p.destroyForcibly() }
+        val myPid = android.os.Process.myPid()
+        tree.filter { it != myPid && File("/proc/$it").exists() }.forEach { runCatching { android.os.Process.killProcess(it) } }
+        delay(200)
+        tree.count { it != myPid && File("/proc/$it").exists() }
+    }
 }
 
 /** Bundled proot + Alpine Linux rootfs. */
@@ -411,18 +469,27 @@ class BuiltinLinux(private val context: Context, private val projects: ProjectRe
     val installed: Boolean get() = marker.exists() && File(rootfs, "bin/busybox").exists()
     val installedVersion: String? get() = if (marker.exists()) marker.readText().trim() else null
     val progress = MutableStateFlow<String?>(null)
+    /** v1.3.4 (EXEC-07): one install / uninstall at a time; commands running in the rootfs right now. */
+    private val installLock = kotlinx.coroutines.sync.Mutex()
+    val activeRuns = AtomicInteger(0)
 
     fun sizeBytes(): Long = if (rootfs.exists()) rootfs.walkTopDown().filter { it.isFile }.sumOf { it.length() } else 0
 
-    fun binds(): List<Pair<String, String>> {
+    /**
+     * v1.3.4 (EXEC-22): only the project the command belongs to is mounted (at /projects/<name>, the same path as before), not
+     * every project; commands outside a project see no project folder. /sdcard stays mounted when shared storage is allowed.
+     */
+    fun binds(cwdHost: File? = null): List<Pair<String, String>> {
         val b = ArrayList<Pair<String, String>>()
-        b += projects.root.absolutePath to "/projects"
+        val root = projects.root.absoluteFile
+        val project = cwdHost?.absoluteFile?.let { c -> generateSequence(c) { it.parentFile }.firstOrNull { it.parentFile == root } }
+        if (project != null) b += project.absolutePath to "/projects/${project.name}"
         if (projects.sharedAccessGranted()) @Suppress("DEPRECATION") b += Environment.getExternalStorageDirectory().absolutePath to "/sdcard"
         return b
     }
 
     fun processBuilder(cmd: String, cwdHost: File?): ProcessBuilder {
-        val binds = binds()
+        val binds = binds(cwdHost)
         val cwd = if (cwdHost == null) "/root" else PathMapper.toGuest(cwdHost.absolutePath, binds)
             ?: throw IllegalStateException("The folder ${cwdHost.absolutePath} is not reachable inside the built-in Linux (only /projects and /sdcard are mounted).")
         val tmp = File(context.cacheDir, "proot-tmp").apply { mkdirs() }
@@ -442,30 +509,35 @@ class BuiltinLinux(private val context: Context, private val projects: ProjectRe
         return pb
     }
 
-    /** Downloads and extracts the latest Alpine minirootfs for this device. */
-    suspend fun install(onProgress: (String) -> Unit = {}) = withContext(Dispatchers.IO) {
+    /**
+     * Downloads and extracts the pinned Alpine minirootfs for this device. v1.3.4: one install at a time (a second caller waits
+     * and then finds it installed), pinned version + SHA-256 checked fail-closed, symlink-safe extraction.
+     */
+    suspend fun install(onProgress: (String) -> Unit = {}) = installLock.withLock { withContext(Dispatchers.IO) {
+        if (installed && installedVersion == AlpineReleases.PINNED_VERSION) return@withContext
+        if (installed) { onProgress("Alpine $installedVersion already installed"); return@withContext }
         val say: (String) -> Unit = { progress.value = it; onProgress(it) }
         try {
             val abi = Build.SUPPORTED_ABIS.firstOrNull { AlpineReleases.archFor(it) != null } ?: error("Unsupported ABI ${Build.SUPPORTED_ABIS.joinToString()}")
             val arch = AlpineReleases.archFor(abi)!!
-            val base = AlpineReleases.baseUrl(arch)
-            say("latest-releases.yaml ($arch)")
-            val yaml = Http.execute(Request.Builder().url(base + "latest-releases.yaml").build()) { r -> check(r.isSuccessful) { "HTTP ${r.code}" }; r.body!!.string() }
-            val rel = AlpineReleases.minirootfs(yaml) ?: error("minirootfs not found in latest-releases.yaml")
+            val rel = AlpineReleases.pinned(arch) ?: error("No pinned Alpine release for $arch")
+            val base = AlpineReleases.pinnedBaseUrl(arch)
             val tgz = File(context.cacheDir, rel.file)
             say("download ${rel.file}")
             val md = MessageDigest.getInstance("SHA-256")
             Http.execute(Request.Builder().url(base + rel.file).build()) { r ->
                 check(r.isSuccessful) { "HTTP ${r.code}" }
-                val total = r.body!!.contentLength().takeIf { it > 0 } ?: rel.size ?: -1
-                r.body!!.byteStream().use { ins -> tgz.outputStream().use { os ->
+                val body = r.body ?: error("empty response")
+                val total = body.contentLength().takeIf { it > 0 } ?: rel.size ?: -1
+                body.byteStream().use { ins -> tgz.outputStream().use { os ->
                     val buf = ByteArray(65536); var n = 0L; var lastPct = -1
                     while (true) { val k = ins.read(buf); if (k < 0) break; os.write(buf, 0, k); md.update(buf, 0, k); n += k
+                        if (rel.size != null && n > rel.size * 2) error("download larger than expected")
                         if (total > 0) { val pct = (n * 100 / total).toInt(); if (pct / 10 != lastPct / 10) { lastPct = pct; say("download $pct%") } } }
                 } }
             }
             val sum = md.digest().joinToString("") { "%02x".format(it) }
-            if (rel.sha256 != null && !rel.sha256.equals(sum, true)) { tgz.delete(); error("SHA-256 mismatch") }
+            if (!AlpineReleases.verify(rel, sum)) { tgz.delete(); error("SHA-256 mismatch for ${rel.file} (expected ${rel.sha256}, got $sum): download refused") }
             say("extract")
             val tmp = File(home, "rootfs.tmp"); tmp.deleteRecursively(); home.mkdirs()
             tgz.inputStream().use { TarExtractor.extractTarGz(it, tmp) { st -> say("extract ${st.files} files") } }
@@ -477,7 +549,12 @@ class BuiltinLinux(private val context: Context, private val projects: ProjectRe
             marker.writeText(rel.version)
             say("Alpine ${rel.version} ready")
         } finally { progress.value = null }
-    }
+    } }
 
-    suspend fun uninstall() = withContext(Dispatchers.IO) { marker.delete(); rootfs.deleteRecursively() }
+    /** v1.3.4 (EXEC-07): not while a command runs inside it or an install is in progress. Returns false when refused. */
+    suspend fun uninstall(): Boolean = installLock.withLock {
+        if (activeRuns.get() > 0) return@withLock false
+        withContext(Dispatchers.IO) { marker.delete(); rootfs.deleteRecursively() }
+        true
+    }
 }

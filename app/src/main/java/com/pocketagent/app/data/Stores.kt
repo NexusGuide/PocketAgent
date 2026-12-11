@@ -224,24 +224,95 @@ class SettingsStore(context: Context) {
         set(v) { prefs.edit().putBoolean("firstRunDone", v).apply() }
 }
 
-/** Secrets (provider API keys, GitHub token) encrypted with an Android Keystore master key. */
-class SecureStore(context: Context) {
-    private val prefs: SharedPreferences = run {
-        val key = MasterKey.Builder(context).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build()
-        EncryptedSharedPreferences.create(
-            context, "secure_store", key,
-            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
-        )
+/** v1.3.4: the encrypted store could not be opened or a saved entry could not be decrypted; nothing is overwritten. */
+class SecureStoreLockedException(key: String) : IllegalStateException("The encrypted key store could not be read ($key). Nothing was saved so your existing keys are not overwritten. Settings → Security → Reset encrypted storage, then add the keys again.")
+
+/**
+ * Secrets (provider API keys, GitHub token) encrypted with an Android Keystore master key.
+ *
+ * v1.3.4 (SEC-17, X-2, MANIFEST-01): opening the store is guarded (an invalidated Keystore key or a store restored without its
+ * key no longer crash-loops the app), and a value that cannot be decrypted is never replaced: every later write of that entry
+ * throws [SecureStoreLockedException] until the user resets the store explicitly ([reset]).
+ */
+class SecureStore internal constructor(opened: Opened, private val reopen: (() -> Opened)? = null) {
+    /** [prefs] null = the store could not be opened ([error] says why). */
+    class Opened(val prefs: SharedPreferences?, val error: String? = null)
+
+    constructor(context: Context) : this(open(context), { resetFiles(context); open(context) })
+
+    @Volatile private var prefs: SharedPreferences? = opened.prefs
+    /** Entries whose saved value could not be read (or the whole store: "*"). */
+    private val failed = java.util.concurrent.ConcurrentHashMap.newKeySet<String>().apply { if (opened.prefs == null) add("*") }
+    private val _problem = MutableStateFlow(opened.error)
+    /** Non-null while keys are unreadable (shown as a banner with a Reset action). */
+    val problem: StateFlow<String?> = _problem.asStateFlow()
+
+    private fun <T> read(key: String, default: T, parse: (String) -> T): T {
+        val p = prefs ?: return default
+        return try { p.getString(key, null)?.let(parse) ?: default } catch (e: Exception) {
+            failed += key
+            _problem.value = "${e.javaClass.simpleName}: ${e.message ?: ""}".take(300)
+            com.pocketagent.app.util.AppErrors.log("SecureStore.read $key", e)
+            default
+        }
+    }
+
+    /** Writes only when the entry (and the store) was readable: never replaces keys that could not be decrypted with a shorter list. */
+    private fun write(key: String, edit: (SharedPreferences.Editor) -> Unit): Boolean {
+        val p = prefs
+        if (p == null || "*" in failed || key in failed) {
+            val ex = SecureStoreLockedException(key)
+            _problem.value = ex.message
+            com.pocketagent.app.util.AppErrors.log("SecureStore.write", ex)
+            return false
+        }
+        val e = p.edit(); edit(e); e.apply()
+        return true
+    }
+
+    fun isLocked(key: String) = prefs == null || "*" in failed || key in failed
+
+    /**
+     * Deletes the unreadable encrypted store (and its master key) and starts an empty one. Only on the user's explicit request.
+     * Returns false when it still cannot be opened.
+     */
+    fun reset(): Boolean {
+        val o = reopen?.invoke() ?: return false
+        prefs = o.prefs
+        failed.clear(); if (o.prefs == null) failed += "*"
+        _problem.value = o.error
+        _providers.value = readProviders(); _ghAccounts.value = readAccounts(); _secrets.value = readSecrets(); _mcp.value = readMcp()
+        _ghDefault.value = prefs?.let { runCatching { it.getString("github_default", null) }.getOrNull() } ?: _ghAccounts.value.firstOrNull()?.login
+        _githubToken.value = defaultAccount()?.token
+        return o.prefs != null
+    }
+
+    companion object {
+        const val FILE = "secure_store"
+        fun open(context: Context): Opened = try {
+            val key = MasterKey.Builder(context).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build()
+            Opened(EncryptedSharedPreferences.create(
+                context, FILE, key,
+                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+            ))
+        } catch (e: Throwable) {
+            com.pocketagent.app.util.AppErrors.log("SecureStore.open", e)
+            Opened(null, "${e.javaClass.simpleName}: ${e.message ?: ""}".take(300))
+        }
+
+        /** Removes the encrypted prefs file and the master key (the only way out of a store whose key is gone). */
+        fun resetFiles(context: Context) {
+            runCatching { context.deleteSharedPreferences(FILE) }
+            runCatching { java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry(MasterKey.DEFAULT_MASTER_KEY_ALIAS) }
+        }
     }
     private val listSer = ListSerializer(ProviderConfig.serializer())
 
     private val _providers = MutableStateFlow(readProviders())
     val providers: StateFlow<List<ProviderConfig>> = _providers.asStateFlow()
 
-    private fun readProviders(): List<ProviderConfig> = try {
-        prefs.getString("providers", null)?.let { AppJson.decodeFromString(listSer, it) } ?: emptyList()
-    } catch (e: Exception) { emptyList() }
+    private fun readProviders(): List<ProviderConfig> = read("providers", emptyList()) { AppJson.decodeFromString(listSer, it) }
 
     fun saveProvider(p: ProviderConfig) {
         val list = _providers.value.toMutableList()
@@ -255,32 +326,33 @@ class SecureStore(context: Context) {
     fun provider(id: String?): ProviderConfig? = _providers.value.firstOrNull { it.id == id }
 
     private fun persist(list: List<ProviderConfig>) {
-        prefs.edit().putString("providers", AppJson.encodeToString(listSer, list)).apply()
-        _providers.value = list
+        if (write("providers") { it.putString("providers", AppJson.encodeToString(listSer, list)) }) _providers.value = list
     }
 
     // ---- GitHub accounts (v1.2: several at once; one default; projects may pick their own)
     private val accSer = ListSerializer(GitHubAccount.serializer())
     private val _ghAccounts = MutableStateFlow(readAccounts())
     val githubAccounts: StateFlow<List<GitHubAccount>> = _ghAccounts.asStateFlow()
-    private val _ghDefault = MutableStateFlow(prefs.getString("github_default", null) ?: _ghAccounts.value.firstOrNull()?.login)
+    private val _ghDefault = MutableStateFlow(prefs?.let { p -> runCatching { p.getString("github_default", null) }.getOrNull() } ?: _ghAccounts.value.firstOrNull()?.login)
     val githubDefault: StateFlow<String?> = _ghDefault.asStateFlow()
     private val _githubToken = MutableStateFlow(defaultAccount()?.token)
     /** Token of the default account (null when GitHub is not connected). */
     val githubToken: StateFlow<String?> = _githubToken.asStateFlow()
 
     private fun readAccounts(): List<GitHubAccount> {
-        prefs.getString("github_accounts", null)?.let { j -> return runCatching { AppJson.decodeFromString(accSer, j) }.getOrDefault(emptyList()) }
+        val p = prefs ?: return emptyList()
+        val saved = read<List<GitHubAccount>?>("github_accounts", null) { AppJson.decodeFromString(accSer, it) }
+        if (saved != null || "github_accounts" in failed) return saved ?: emptyList()
         // v1.1 → v1.2: one token + login become the first account
-        val legacy = prefs.getString("github_token", null)?.trim()?.ifBlank { null } ?: return emptyList()
-        val acc = GitHubAccount(login = prefs.getString("github_login", null) ?: "github", token = legacy, addedAt = System.currentTimeMillis())
-        prefs.edit().putString("github_accounts", AppJson.encodeToString(accSer, listOf(acc))).putString("github_default", acc.login)
-            .remove("github_token").remove("github_login").apply()
+        val legacy = read<String?>("github_token", null) { it }?.trim()?.ifBlank { null } ?: return emptyList()
+        val acc = GitHubAccount(login = read("github_login", "github") { it }, token = legacy, addedAt = System.currentTimeMillis())
+        runCatching { p.edit().putString("github_accounts", AppJson.encodeToString(accSer, listOf(acc))).putString("github_default", acc.login)
+            .remove("github_token").remove("github_login").apply() }
         return listOf(acc)
     }
 
     private fun persistAccounts(list: List<GitHubAccount>, def: String?) {
-        prefs.edit().putString("github_accounts", AppJson.encodeToString(accSer, list)).apply { if (def == null) remove("github_default") else putString("github_default", def) }.apply()
+        if (!write("github_accounts") { e -> e.putString("github_accounts", AppJson.encodeToString(accSer, list)); if (def == null) e.remove("github_default") else e.putString("github_default", def) }) return
         _ghAccounts.value = list; _ghDefault.value = def; _githubToken.value = defaultAccount()?.token
     }
 
@@ -306,28 +378,23 @@ class SecureStore(context: Context) {
     private val mapSer = MapSerializer(String.serializer(), String.serializer())
     private val _secrets = MutableStateFlow(readSecrets())
     val secrets: StateFlow<Map<String, String>> = _secrets.asStateFlow()
-    private fun readSecrets(): Map<String, String> = try {
-        prefs.getString("named_secrets", null)?.let { AppJson.decodeFromString(mapSer, it) } ?: emptyMap()
-    } catch (e: Exception) { emptyMap() }
+    private fun readSecrets(): Map<String, String> = read("named_secrets", emptyMap()) { AppJson.decodeFromString(mapSer, it) }
     fun setSecret(name: String, value: String?) {
         val m = _secrets.value.toMutableMap()
         if (value == null) m.remove(name) else m[name] = value
-        prefs.edit().putString("named_secrets", AppJson.encodeToString(mapSer, m)).apply()
-        _secrets.value = m
+        if (write("named_secrets") { it.putString("named_secrets", AppJson.encodeToString(mapSer, m)) }) _secrets.value = m
     }
 
     // ---- MCP servers (whole config incl. auth stored encrypted)
     private val mcpSer = ListSerializer(McpServerConfig.serializer())
     private val _mcp = MutableStateFlow(readMcp())
     val mcpServers: StateFlow<List<McpServerConfig>> = _mcp.asStateFlow()
-    private fun readMcp(): List<McpServerConfig> = try {
-        prefs.getString("mcp_servers", null)?.let { AppJson.decodeFromString(mcpSer, it) } ?: emptyList()
-    } catch (e: Exception) { emptyList() }
+    private fun readMcp(): List<McpServerConfig> = read("mcp_servers", emptyList()) { AppJson.decodeFromString(mcpSer, it) }
     fun saveMcp(c: McpServerConfig) {
         val l = _mcp.value.toMutableList(); val i = l.indexOfFirst { it.id == c.id }
         if (i >= 0) l[i] = c else l.add(c)
         persistMcp(l)
     }
     fun deleteMcp(id: String) = persistMcp(_mcp.value.filterNot { it.id == id })
-    private fun persistMcp(l: List<McpServerConfig>) { prefs.edit().putString("mcp_servers", AppJson.encodeToString(mcpSer, l)).apply(); _mcp.value = l }
+    private fun persistMcp(l: List<McpServerConfig>) { if (write("mcp_servers") { it.putString("mcp_servers", AppJson.encodeToString(mcpSer, l)) }) _mcp.value = l }
 }

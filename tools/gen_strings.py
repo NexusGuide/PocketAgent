@@ -1,4 +1,4 @@
-# Generates res/values/strings.xml (Persian, default) and res/values-en/strings.xml (English)
+# Generates res/values-fa/strings.xml (Persian) and res/values/strings.xml (English, default since v1.3.4)
 import html, os
 S = {
 "app_name": ("پاکت ایجنت", "Pocket Agent"),
@@ -600,7 +600,7 @@ def esc(s):
     if s.startswith("@") or s.startswith("?"): s = "\\" + s
     return s
 base = os.path.join(os.path.dirname(__file__), "..", "app", "src", "main", "res")
-for idx, folder in ((0, "values"), (1, "values-en")):
+for idx, folder in ((0, "values-fa"), (1, "values")):  # v1.3.4: English default
     os.makedirs(os.path.join(base, folder), exist_ok=True)
     with open(os.path.join(base, folder, "strings.xml"), "w", encoding="utf-8") as f:
         f.write('<?xml version="1.0" encoding="utf-8"?>\n<resources>\n')

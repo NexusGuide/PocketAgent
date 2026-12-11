@@ -54,12 +54,28 @@ import kotlin.math.sin
  * On API 31+ the blobs are blurred with RenderEffect (Modifier.blur); older devices use the radial falloff alone.
  */
 @Composable
-fun AppBackground(modifier: Modifier = Modifier, content: @Composable BoxScope.() -> Unit) {
-    val g = LocalGlass.current
+private fun meshPhase(): Float {
     val t = rememberInfiniteTransition(label = "mesh")
     val phase by t.animateFloat(0f, (2 * Math.PI).toFloat(), infiniteRepeatable(tween(28_000, easing = LinearEasing)), label = "phase")
+    return phase
+}
+
+/** Battery saver on, or the system's animator duration scale set to 0 (Developer options / accessibility). */
+fun reducedMotion(ctx: android.content.Context): Boolean {
+    val saver = runCatching { (ctx.getSystemService(android.content.Context.POWER_SERVICE) as android.os.PowerManager).isPowerSaveMode }.getOrDefault(false)
+    val scale = runCatching { android.provider.Settings.Global.getFloat(ctx.contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f) }.getOrDefault(1f)
+    return saver || scale == 0f
+}
+
+@Composable
+fun AppBackground(modifier: Modifier = Modifier, content: @Composable BoxScope.() -> Unit) {
+    val g = LocalGlass.current
+    // v1.3.4 (UI-02): a still background (no endless redraw, no blur) in battery saver or with animations turned off
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val still = androidx.compose.runtime.remember { reducedMotion(ctx) }
+    val phase = if (still) 0.6f else meshPhase()
     Box(modifier.fillMaxSize().background(Brush.verticalGradient(listOf(g.bgTop, g.bgBottom)))) {
-        Box(Modifier.fillMaxSize().then(if (Build.VERSION.SDK_INT >= 31) Modifier.blur(72.dp) else Modifier).drawBehind {
+        Box(Modifier.fillMaxSize().then(if (Build.VERSION.SDK_INT >= 31 && !still) Modifier.blur(72.dp) else Modifier).drawBehind {
             val w = size.width; val h = size.height; val r = maxOf(w, h)
             fun blob(c: Color, cx: Float, cy: Float, rad: Float) = drawCircle(Brush.radialGradient(listOf(c, c.copy(alpha = 0f)), Offset(cx, cy), rad), rad, Offset(cx, cy))
             blob(g.blobA, w * (0.18f + 0.10f * cos(phase)), h * (0.10f + 0.05f * sin(phase)), r * 0.55f)

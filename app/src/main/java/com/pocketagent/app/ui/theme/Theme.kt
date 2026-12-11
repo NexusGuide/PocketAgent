@@ -11,6 +11,8 @@ import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -58,7 +60,7 @@ data class Glass(
 val LocalGlass = staticCompositionLocalOf { glassFor(true, Accents.Aurora) }
 
 fun glassFor(dark: Boolean, a: Accent) = if (dark) Glass(
-    dark = true, card = Color(0x1FFFFFFF).compositeOverInk(), cardStrong = Color(0x2EFFFFFF).compositeOverInk(),
+    dark = true, card = Color(0x1FFFFFFF), cardStrong = Color(0x2EFFFFFF),
     stroke = Color(0x1AFFFFFF), divider = Color(0x14FFFFFF),
     bgTop = Color(0xFF0B0C14), bgBottom = Color(0xFF07080D),
     blobA = a.primary.copy(alpha = 0.45f), blobB = a.secondary.copy(alpha = 0.32f), blobC = a.tertiary.copy(alpha = 0.22f), accent = a,
@@ -68,9 +70,6 @@ fun glassFor(dark: Boolean, a: Accent) = if (dark) Glass(
     bgTop = Color(0xFFEEF0F8), bgBottom = Color(0xFFF7F7FB),
     blobA = a.primary.copy(alpha = 0.30f), blobB = a.secondary.copy(alpha = 0.26f), blobC = a.tertiary.copy(alpha = 0.18f), accent = a,
 )
-
-/** Translucent white over ink stays translucent (alpha kept) — helper only documents intent. */
-private fun Color.compositeOverInk(): Color = this
 
 private fun darkScheme(a: Accent) = darkColorScheme(
     primary = a.primary, onPrimary = a.onPrimary,
@@ -158,7 +157,8 @@ val AppShapes = Shapes(
 )
 
 object CodeColors {
-    var dark = true
+    /** v1.3.4 (UI-03): Compose state, so switching the theme recolors code that is already on screen. */
+    var dark by androidx.compose.runtime.mutableStateOf(true)
     val keyword get() = if (dark) Color(0xFFC6A6FF) else Color(0xFF7B1FA2)
     val string get() = if (dark) Color(0xFFA6E3A1) else Color(0xFF2E7D32)
     val comment get() = if (dark) Color(0xFF6C7086) else Color(0xFF8A8F99)
@@ -175,7 +175,7 @@ object CodeColors {
 @Composable
 fun PocketTheme(theme: String, accent: String = "aurora", fontScale: Float = 1f, content: @Composable () -> Unit) {
     val dark = when (theme) { "light" -> false; "system" -> isSystemInDarkTheme(); else -> true }
-    CodeColors.dark = dark
+    if (CodeColors.dark != dark) CodeColors.dark = dark
     val a = Accents.of(accent)
     val persian = LocalConfiguration.current.locales.get(0)?.language == "fa"
     val fam = if (persian) VazirFamily else InterFamily

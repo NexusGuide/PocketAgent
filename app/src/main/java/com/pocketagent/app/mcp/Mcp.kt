@@ -47,7 +47,9 @@ object McpPresets {
     )
 }
 
-class McpException(msg: String) : Exception(msg)
+open class McpException(msg: String) : Exception(msg)
+/** v1.3.4 (MCP-06): the only error after which a call is retried (the server forgot the session; the tool did not run). */
+class McpSessionExpired(msg: String) : McpException(msg)
 
 /** JSON-RPC 2.0 message building/parsing for MCP (pure, unit-tested). */
 object JsonRpc {
@@ -208,7 +210,7 @@ class McpClient(private val cfg: McpServerConfig, baseClient: OkHttpClient = Htt
                     if (!r.isSuccessful) throw McpException(Http.errorText(r))
                     // Some servers answer directly in the POST body.
                     val ct = r.header("Content-Type") ?: ""
-                    val txt = r.body?.string() ?: ""
+                    val txt = Http.readLimited(r).first
                     if (txt.isNotBlank() && ct.contains("json")) JsonRpc.findInJson(txt, id)?.let { d.complete(it) }
                 }
                 return JsonRpc.resultOf(withTimeout(120_000) { d.await() })
@@ -223,17 +225,19 @@ class McpClient(private val cfg: McpServerConfig, baseClient: OkHttpClient = Htt
 
     private suspend fun handleHttpResponse(r: Response, id: Long): JsonObject {
         r.header("Mcp-Session-Id")?.let { sessionId = it }
-        if (r.code == 404 && sessionId != null) { sessionId = null; initialized = false; throw McpException("MCP session expired; retry") }
+        if (r.code == 404 && sessionId != null) { sessionId = null; initialized = false; throw McpSessionExpired("MCP session expired; retry") }
         if (!r.isSuccessful) throw McpException(Http.errorText(r))
         val ct = r.header("Content-Type") ?: ""
         if (ct.contains("text/event-stream")) {
             var found: JsonObject? = null
-            Http.readSse(r) { _, data ->
+            // v1.3.4 (MCP-01): stop at the answer instead of waiting for the server to close the stream
+            Http.readSseUntil(r) { _, data ->
                 if (found == null) try { JsonRpc.findInJson(data, id)?.let { found = it } } catch (_: Exception) {}
+                found != null
             }
             return found ?: throw McpException("No response for request $id in SSE stream")
         }
-        val txt = r.body?.string() ?: ""
+        val txt = Http.readLimited(r).first
         return JsonRpc.findInJson(txt, id) ?: throw McpException("No response for request $id: ${txt.take(300)}")
     }
 
@@ -251,7 +255,9 @@ class McpClient(private val cfg: McpServerConfig, baseClient: OkHttpClient = Htt
                     Http.readSse(r) { event, data ->
                         if (event == "endpoint") {
                             val u = cfg.url.toHttpUrl().resolve(data.trim())?.toString() ?: data.trim()
-                            endpoint.complete(u)
+                            // v1.3.4 (SEC-15): the auth header goes with every POST, so the endpoint must be the server itself
+                            if (com.pocketagent.app.util.TokenPolicy.sameOrigin(cfg.url, u)) endpoint.complete(u)
+                            else endpoint.completeExceptionally(McpException("MCP server sent an endpoint on another host ($u); refused so the auth token is not sent there"))
                         } else {
                             try {
                                 val el = AppJson.parseToJsonElement(data)

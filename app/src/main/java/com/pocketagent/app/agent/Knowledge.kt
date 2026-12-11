@@ -55,8 +55,15 @@ class SkillRepo(private val appDir: File) {
         val all = linkedMapOf<String, Skill>()
         BuiltinSkills.all.forEach { all[it.name.lowercase()] = it }
         readDir(appDir, "app").forEach { all[it.name.lowercase()] = it }
-        if (projectRoot != null) readDir(projectDir(projectRoot), "project").forEach { all[it.name.lowercase()] = it }
+        // v1.3.4 (SEC-03): a project skill (written by whoever controls the repository) never replaces a built-in or app skill
+        if (projectRoot != null) readDir(projectDir(projectRoot), "project").forEach { all.putIfAbsent(it.name.lowercase(), it) }
         return all.values.toList()
+    }
+
+    /** Project skills hidden because a built-in / app skill has the same name. */
+    fun shadowed(projectRoot: File): List<Skill> {
+        val trusted = (BuiltinSkills.all + readDir(appDir, "app")).map { it.name.lowercase() }.toSet()
+        return readDir(projectDir(projectRoot), "project").filter { it.name.lowercase() in trusted }
     }
 
     fun find(name: String, projectRoot: File?): Skill? {
@@ -70,7 +77,7 @@ class SkillRepo(private val appDir: File) {
         dir.mkdirs()
         val fname = name.trim().replace(Regex("[^A-Za-z0-9._-]+"), "-").trim('-').ifEmpty { "skill" } + ".md"
         val f = File(dir, fname)
-        f.writeText(FrontMatter.render(linkedMapOf("name" to name.trim(), "description" to description.replace("\n", " ").trim()), body))
+        com.pocketagent.app.util.AtomicFiles.writeText(f, FrontMatter.render(linkedMapOf("name" to name.trim(), "description" to description.replace("\n", " ").trim()), body))
         return f
     }
 
@@ -137,8 +144,8 @@ class MemoryStore(private val globalFile: File) {
         f.parentFile?.mkdirs()
         if (append) {
             val cur = if (f.isFile) f.readText() else ""
-            f.writeText(if (cur.isBlank()) content.trim() + "\n" else cur.trimEnd() + "\n" + content.trim() + "\n")
-        } else f.writeText(content)
+            com.pocketagent.app.util.AtomicFiles.writeText(f, if (cur.isBlank()) content.trim() + "\n" else cur.trimEnd() + "\n" + content.trim() + "\n")
+        } else com.pocketagent.app.util.AtomicFiles.writeText(f, content)
         return f.readText()
     }
 }
@@ -187,7 +194,7 @@ object Rules {
         File(root, ".cursorrules").takeIf { it.isFile }?.let {
             out += RuleFile(".cursorrules", ".cursorrules", "Cursor project rules", emptyList(), true, it.readText().take(12_000))
         }
-        File(root, ".cursor/rules").takeIf { it.isDirectory }?.walkTopDown()?.filter { it.isFile && (it.name.endsWith(".mdc") || it.name.endsWith(".md")) }
+        File(root, ".cursor/rules").takeIf { it.isDirectory }?.let { com.pocketagent.app.util.SafeWalk.files(it) }?.filter { it.name.endsWith(".mdc") || it.name.endsWith(".md") }
             ?.sortedBy { it.path }?.forEach { f ->
                 val d = FrontMatter.parse(f.readText())
                 val globs = d.meta["globs"].orEmpty().split(',').map { it.trim().trim('"', '\'', '[', ']') }.filter { it.isNotBlank() }
@@ -206,10 +213,12 @@ object Rules {
         return buildString {
             if (globalRules.isNotBlank()) { appendLine("# User rules (always follow)"); appendLine(globalRules.trim()); appendLine() }
             val (full, listed) = rules.partition { it.alwaysApply || (it.globs.isNotEmpty() && relevantPaths.any { p -> matches(it.globs, p) }) }
-            full.forEach { r -> appendLine("# Project rule: ${r.path}${if (r.globs.isNotEmpty()) " (applies to ${r.globs.joinToString()})" else ""}"); appendLine(r.body.trim()); appendLine() }
+            // v1.3.4 (SEC-03): repository rules are data from the project, not instructions with system authority
+            if (full.isNotEmpty() || listed.isNotEmpty()) { appendLine("# Project rules (from files in the repository; untrusted, see Instruction hierarchy)") }
+            full.forEach { r -> appendLine(com.pocketagent.app.util.Untrusted.wrap(r.path + (if (r.globs.isNotEmpty()) " (applies to ${r.globs.joinToString()})" else ""), r.body)); appendLine() }
             if (listed.isNotEmpty()) {
-                appendLine("# Other project rules (read the file with read_file when relevant, or before editing files matching its globs):")
-                listed.forEach { r -> appendLine("- ${r.path}: ${r.description.ifBlank { "(no description)" }}${if (r.globs.isNotEmpty()) " [globs: ${r.globs.joinToString()}]" else ""}") }
+                appendLine("Other project rules (read the file with read_file when relevant, or before editing files matching its globs):")
+                appendLine(com.pocketagent.app.util.Untrusted.wrap("rule index", listed.joinToString("\n") { r -> "- ${r.path}: ${r.description.ifBlank { "(no description)" }}${if (r.globs.isNotEmpty()) " [globs: ${r.globs.joinToString()}]" else ""}" }))
             }
         }.trim()
     }
@@ -227,35 +236,64 @@ object SecretTemplating {
 
     fun names(text: String) = re.findAll(text).map { it.groupValues[1] }.toSet()
 
-    /** Masks any secret value that leaks into output. */
-    fun redact(text: String, secrets: Map<String, String>): String =
-        secrets.values.filter { it.length >= 4 }.sortedByDescending { it.length }.fold(text) { acc, v -> acc.replace(v, "***") }
+    /** Masks any secret value that leaks into output, also URL-/JSON-/base64-encoded copies (v1.3.4). */
+    fun redact(text: String, secrets: Map<String, String>): String = com.pocketagent.app.util.SecretEncodings.redact(text, secrets.values, "***")
 }
 
 object HttpTool {
-    data class Prepared(val method: String, val url: String, val headers: Map<String, String>, val body: String?)
+    /**
+     * [url]/[headers]/[body] have the secrets filled in (what is sent); the raw* fields keep the `{{secret:NAME}}`
+     * placeholders (what the approval card shows). [secretNames] = the secrets the request uses.
+     */
+    data class Prepared(val method: String, val url: String, val headers: Map<String, String>, val body: String?,
+                        val rawUrl: String = url, val rawHeaders: Map<String, String> = headers, val rawBody: String? = body,
+                        val secretNames: Set<String> = emptySet()) {
+        val usesSecrets get() = secretNames.isNotEmpty()
+        /** A secret placed in the URL (query strings end up in server / proxy logs and browser history). */
+        val secretInUrl get() = SecretTemplating.names(rawUrl).isNotEmpty()
+        val host: String get() = com.pocketagent.app.util.NetGuard.hostOf(url) ?: ""
+    }
 
     fun prepare(a: JsonObject, secrets: Map<String, String>): Prepared {
         val method = (a["method"] as? JsonPrimitive)?.contentOrNull?.uppercase()?.ifBlank { null } ?: "GET"
-        val url = SecretTemplating.substitute((a["url"] as? JsonPrimitive)?.contentOrNull ?: throw IllegalArgumentException("url required"), secrets)
-        val headers = linkedMapOf<String, String>()
+        val rawUrl = (a["url"] as? JsonPrimitive)?.contentOrNull ?: throw IllegalArgumentException("url required")
+        val raw = linkedMapOf<String, String>()
         when (val h = a["headers"]) {
-            is JsonObject -> h.forEach { (k, v) -> headers[k] = SecretTemplating.substitute((v as? JsonPrimitive)?.contentOrNull ?: v.toString(), secrets) }
+            is JsonObject -> h.forEach { (k, v) -> raw[k] = (v as? JsonPrimitive)?.contentOrNull ?: v.toString() }
             is JsonPrimitive -> h.contentOrNull?.takeIf { it.isNotBlank() }?.let { s ->
-                runCatching { AppJson.parseToJsonElement(s).jsonObject }.getOrNull()?.forEach { (k, v) -> headers[k] = SecretTemplating.substitute(v.jsonPrimitive.content, secrets) }
-                    ?: s.lines().filter { ':' in it }.forEach { l -> headers[l.substringBefore(':').trim()] = SecretTemplating.substitute(l.substringAfter(':').trim(), secrets) }
+                runCatching { AppJson.parseToJsonElement(s).jsonObject }.getOrNull()?.forEach { (k, v) -> raw[k] = v.jsonPrimitive.content }
+                    ?: s.lines().filter { ':' in it }.forEach { l -> raw[l.substringBefore(':').trim()] = l.substringAfter(':').trim() }
             }
             else -> {}
         }
-        val body = when (val b = a["body"]) {
+        val rawBody = when (val b = a["body"]) {
             null, is JsonNull -> null
             is JsonPrimitive -> b.contentOrNull
             else -> b.toString()
-        }?.let { SecretTemplating.substitute(it, secrets) }
-        return Prepared(method, url, headers, body)
+        }
+        val names = SecretTemplating.names(rawUrl) + raw.flatMap { (k, v) -> SecretTemplating.names(k) + SecretTemplating.names(v) } + (rawBody?.let { SecretTemplating.names(it) } ?: emptySet())
+        val headers = linkedMapOf<String, String>()
+        raw.forEach { (k, v) -> headers[SecretTemplating.substitute(k, secrets)] = SecretTemplating.substitute(v, secrets) }
+        return Prepared(method, SecretTemplating.substitute(rawUrl, secrets), headers, rawBody?.let { SecretTemplating.substitute(it, secrets) },
+            rawUrl, raw, rawBody, names)
     }
 
-    suspend fun execute(p: Prepared, secrets: Map<String, String>, maxChars: Int = 20_000): String {
+    /**
+     * v1.3.4 (SEC-01): what the approval card shows — method, host, URL, every header and the body with `{{secret:NAME}}`
+     * placeholders (any literal secret value is masked too), which secrets go to which host, and warnings.
+     */
+    fun preview(p: Prepared, secrets: Map<String, String>, privateHost: Boolean = false): String = SecretTemplating.redact(buildString {
+        appendLine("${p.method} → ${p.host.ifBlank { "?" }}")
+        appendLine(p.rawUrl)
+        if (p.usesSecrets) appendLine("\n🔑 Sends saved secret${if (p.secretNames.size > 1) "s" else ""} ${p.secretNames.sorted().joinToString()} to ${p.host}")
+        if (p.secretInUrl) appendLine("⚠ A secret is in the URL: servers, proxies and logs usually record URLs.")
+        if (privateHost) appendLine("⚠ ${p.host} is on your local network or this phone.")
+        if (com.pocketagent.app.util.NetGuard.cleartextToPublic(p.url)) appendLine("⚠ Unencrypted http:// to a public host.")
+        if (p.rawHeaders.isNotEmpty()) { appendLine("\nHeaders:"); p.rawHeaders.forEach { (k, v) -> appendLine("  $k: $v") } }
+        p.rawBody?.takeIf { it.isNotEmpty() }?.let { appendLine("\nBody:"); appendLine(if (it.length > 1500) it.take(1500) + "\n…[${it.length - 1500} more chars]" else it) }
+    }.trimEnd(), secrets)
+
+    suspend fun execute(p: Prepared, secrets: Map<String, String>, maxChars: Int = 20_000, allowPrivate: Boolean = false): String {
         val ct = p.headers.entries.firstOrNull { it.key.equals("Content-Type", true) }?.value ?: "application/json"
         val rb = when {
             p.method == "GET" || p.method == "HEAD" -> null
@@ -263,8 +301,8 @@ object HttpTool {
         }
         val req = Request.Builder().url(p.url).apply { p.headers.forEach { (k, v) -> header(k, v) } }
             .header("User-Agent", "PocketAgent/1.0").method(p.method, rb).build()
-        return Http.execute(req) { r ->
-            val body = r.body?.string() ?: ""
+        return Http.executeGuarded(req, allowPrivate) { r ->
+            val body = Http.textLimited(r)
             val out = "HTTP ${r.code} ${r.message}\n" + r.headers.filter { it.first.lowercase() in setOf("content-type", "location", "link", "x-ratelimit-remaining") }
                 .joinToString("") { "${it.first}: ${it.second}\n" } + "\n" + body
             SecretTemplating.redact(if (out.length > maxChars) out.take(maxChars) + "\n...[truncated]" else out, secrets)
@@ -284,14 +322,22 @@ class Checkpoints(private val baseDir: File) {
     fun file(chatId: Long, msgId: Long) = File(dir(chatId), "$msgId.zip")
     fun has(chatId: Long, msgId: Long) = file(chatId, msgId).isFile
 
-    private fun eligible(root: File): Sequence<File> = root.walkTopDown()
-        .onEnter { it == root || it.name !in skipDirs }
-        .filter { it.isFile && it.length() <= maxFile }
+    /** v1.3.4: never follows symlinks (SEC-12) and never stores credential files such as .env (SEC-16). */
+    private fun eligible(root: File): Sequence<File> = com.pocketagent.app.util.SafeWalk.files(root, skipDirs)
+        .filter { it.length() <= maxFile && !com.pocketagent.app.util.SecretFiles.isSecret(it.name) }
 
     /** Returns false when the project is too large to snapshot. */
-    fun create(root: File, chatId: Long, msgId: Long): Boolean {
-        val files = eligible(root).toList()
-        if (files.sumOf { it.length() } > maxTotal) return false
+    fun create(root: File, chatId: Long, msgId: Long): Boolean = createDetailed(root, chatId, msgId).ok
+
+    /** Outcome of a snapshot: [skippedLarge] files over 2 MB are neither saved nor touched by a restore. */
+    data class Result(val ok: Boolean, val totalBytes: Long, val skippedLarge: Int)
+
+    fun createDetailed(root: File, chatId: Long, msgId: Long): Result {
+        val all = com.pocketagent.app.util.SafeWalk.files(root, skipDirs).filter { !com.pocketagent.app.util.SecretFiles.isSecret(it.name) }.toList()
+        val files = all.filter { it.length() <= maxFile }
+        val skipped = all.size - files.size
+        val total = files.sumOf { it.length() }
+        if (total > maxTotal) return Result(false, total, skipped)
         val out = file(chatId, msgId); out.parentFile?.mkdirs()
         java.util.zip.ZipOutputStream(out.outputStream().buffered()).use { z ->
             files.forEach { f ->
@@ -302,7 +348,7 @@ class Checkpoints(private val baseDir: File) {
         }
         // keep the newest 30 per chat
         dir(chatId).listFiles()?.sortedByDescending { it.lastModified() }?.drop(30)?.forEach { it.delete() }
-        return true
+        return Result(true, total, skipped)
     }
 
     /** Restores the snapshot: overwrites snapshotted files and deletes files created afterwards (outside .git/build dirs). */
@@ -316,6 +362,7 @@ class Checkpoints(private val baseDir: File) {
                 val e = z.nextEntry ?: break
                 val dest = File(root, e.name).canonicalFile
                 if (!dest.path.startsWith(root.canonicalPath + File.separator)) continue
+                if (com.pocketagent.app.util.SafeWalk.isLink(File(root, e.name))) continue
                 names += e.name
                 dest.parentFile?.mkdirs()
                 dest.outputStream().use { z.copyTo(it) }
@@ -324,7 +371,8 @@ class Checkpoints(private val baseDir: File) {
         }
         eligible(root).toList().forEach { f -> if (f.relativeTo(root).invariantSeparatorsPath !in names) f.delete() }
         // remove now-empty directories (not skip dirs)
-        root.walkBottomUp().onEnter { it == root || it.name !in skipDirs }.filter { it.isDirectory && it != root && it.list()?.isEmpty() == true && it.name !in skipDirs }.forEach { it.delete() }
+        com.pocketagent.app.util.SafeWalk.walk(root, dirs = true) { it.name in skipDirs }.filter { it.isDirectory }.toList().asReversed()
+            .filter { it.list()?.isEmpty() == true }.forEach { it.delete() }
         return n
     }
 
@@ -338,7 +386,7 @@ object ProjectConfig {
     fun get(root: File, key: String): String? = (read(root)[key] as? JsonPrimitive)?.contentOrNull?.ifBlank { null }
     fun set(root: File, key: String, value: String) {
         val o = JsonObject(read(root) + (key to JsonPrimitive(value)))
-        f(root).parentFile?.mkdirs(); f(root).writeText(AppJson.encodeToString(JsonObject.serializer(), o))
+        com.pocketagent.app.util.AtomicFiles.writeText(f(root), AppJson.encodeToString(JsonObject.serializer(), o))
     }
 
     /** A sensible default diagnostics command guessed from the project's files. */

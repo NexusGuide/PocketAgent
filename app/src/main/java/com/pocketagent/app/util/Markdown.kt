@@ -39,7 +39,7 @@ object Markdown {
                     out += Block.Code(info.substringBefore(' ').substringBefore(':').lowercase(), info, sb.toString().trimEnd('\n'))
                 }
                 t.isEmpty() -> flushPara()
-                Regex("^#{1,6}\\s").containsMatchIn(t) -> { flushPara(); val lvl = t.takeWhile { it == '#' }.length; out += Block.Heading(lvl, t.drop(lvl).trim().trimEnd('#').trim()) }
+                Regex("^#{1,6}\\s").containsMatchIn(t) -> { flushPara(); val lvl = t.takeWhile { it == '#' }.length; out += Block.Heading(lvl, headingText(t.drop(lvl))) }
                 Regex("^(\\*\\s*){3,}$|^(-\\s*){3,}$|^(_\\s*){3,}$").matches(t) -> { flushPara(); out += Block.Rule }
                 t.startsWith(">") -> {
                     flushPara()
@@ -82,7 +82,28 @@ object Markdown {
         return out
     }
 
-    private fun splitRow(s: String): List<String> = s.trim().removePrefix("|").removeSuffix("|").split('|').map { it.trim() }
+    /** v1.3.4 (I18N-04): only a closing `#` sequence after a space is removed ("C#" and "F#" stay). */
+    fun headingText(s: String): String = s.trim().replace(Regex("(^|\\s+)#+\\s*$"), "").trim()
+
+    /** v1.3.4 (I18N-04): a table row split on `|`, except escaped `\|` and pipes inside `code`. */
+    fun splitRow(s: String): List<String> {
+        var t = s.trim()
+        if (t.startsWith("|")) t = t.substring(1)
+        if (t.endsWith("|") && !t.endsWith("\\|")) t = t.dropLast(1)
+        val cells = ArrayList<String>(); val cur = StringBuilder(); var inCode = false; var i = 0
+        while (i < t.length) {
+            val c = t[i]
+            when {
+                c == '\\' && i + 1 < t.length && t[i + 1] == '|' -> { cur.append('|'); i += 2; continue }
+                c == '`' -> { inCode = !inCode; cur.append(c) }
+                c == '|' && !inCode -> { cells += cur.toString().trim(); cur.setLength(0) }
+                else -> cur.append(c)
+            }
+            i++
+        }
+        cells += cur.toString().trim()
+        return cells
+    }
 
     /** Parses inline markup into plain text + style spans. */
     fun inline(src: String): Inline {

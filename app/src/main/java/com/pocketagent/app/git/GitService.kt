@@ -33,23 +33,33 @@ data class CommitInfo(val id: String, val short: String, val message: String, va
 object GitService {
     fun isRepo(dir: File) = File(dir, ".git").exists()
 
-    private fun creds(token: String?) = token?.let { UsernamePasswordCredentialsProvider("x-access-token", it) }
+    /** v1.3.4 (SEC-02): the GitHub token is only handed to JGit for https://github.com remotes. */
+    fun creds(token: String?, url: String?) = token?.takeIf { com.pocketagent.app.util.TokenPolicy.githubTokenAllowed(url) }?.let { UsernamePasswordCredentialsProvider("x-access-token", it) }
+
+    private fun originOf(g: Git) = g.repository.config.getString("remote", "origin", "url")
+
+    /** v1.3.4 (GIT-01): a branch name that is a valid ref and cannot smuggle a refspec (`a:b`, `+x`). */
+    fun validBranch(name: String?): Boolean = !name.isNullOrBlank() && !name.contains(':') && !name.startsWith("+") && !name.startsWith("-") &&
+        org.eclipse.jgit.lib.Repository.isValidRefName("refs/heads/$name")
+
+    /** v1.3.4 (GIT-04): a progress monitor that stops JGit when the calling coroutine is cancelled (Stop). */
+    private class CancelMonitor(private val job: kotlinx.coroutines.Job?, private val onProgress: (String) -> Unit = {}) : ProgressMonitor {
+        var task = ""; var total = 0; var done = 0
+        override fun start(totalTasks: Int) {}
+        override fun beginTask(title: String, totalWork: Int) { task = title; total = totalWork; done = 0; onProgress(title) }
+        override fun update(completed: Int) {
+            done += completed
+            if (total > 0 && done % 50 == 0) onProgress("$task ${done * 100 / total}%")
+        }
+        override fun endTask() {}
+        override fun isCancelled() = job?.isActive == false
+    }
 
     suspend fun init(dir: File) = withContext(Dispatchers.IO) { Git.init().setDirectory(dir).setInitialBranch("main").call().close() }
 
     suspend fun clone(url: String, dir: File, token: String?, onProgress: (String) -> Unit = {}) = withContext(Dispatchers.IO) {
-        val monitor = object : ProgressMonitor {
-            var task = ""; var total = 0; var done = 0
-            override fun start(totalTasks: Int) {}
-            override fun beginTask(title: String, totalWork: Int) { task = title; total = totalWork; done = 0; onProgress(title) }
-            override fun update(completed: Int) {
-                done += completed
-                if (total > 0 && done % 50 == 0) onProgress("$task ${done * 100 / total}%")
-            }
-            override fun endTask() {}
-            override fun isCancelled() = false
-        }
-        Git.cloneRepository().setURI(url).setDirectory(dir).setCredentialsProvider(creds(token))
+        val monitor = CancelMonitor(coroutineContext[kotlinx.coroutines.Job], onProgress)
+        Git.cloneRepository().setURI(url).setDirectory(dir).setCredentialsProvider(creds(token, url))
             .setProgressMonitor(monitor).call().close()
     }
 
@@ -68,6 +78,23 @@ object GitService {
             cmd.call()
             out.toString(Charsets.UTF_8.name())
         }
+    }
+
+    /**
+     * v1.3.4 (SEC-09): the agent's commit. Stages tracked changes and untracked files that .gitignore does not exclude, but
+     * never untracked files that look like credentials ([com.pocketagent.app.util.SecretFiles]: .env, keystores, keys…).
+     * Returns (commit line, skipped paths).
+     */
+    suspend fun commitSafe(dir: File, message: String, name: String, email: String): Pair<String, List<String>> = withContext(Dispatchers.IO) {
+        val skipped = ArrayList<String>()
+        Git.open(dir).use { g ->
+            val st = g.status().call()   // untracked already excludes .gitignore'd files
+            val add = st.untracked.filter { p -> if (com.pocketagent.app.util.SecretFiles.isSecret(p)) { skipped += p; false } else true }
+            if (add.isNotEmpty()) g.add().apply { add.forEach { addFilepattern(it) } }.call()
+            g.add().addFilepattern(".").setUpdate(true).call()
+            // a secret file that was staged before by someone else stays as it is; only new ones are kept out
+        }
+        commit(dir, message, name, email, addAll = false) to skipped.sorted()
     }
 
     suspend fun commit(dir: File, message: String, name: String, email: String, addAll: Boolean = true): String = withContext(Dispatchers.IO) {
@@ -102,14 +129,16 @@ object GitService {
     suspend fun push(dir: File, token: String?, branch: String? = null): String = withContext(Dispatchers.IO) {
         Git.open(dir).use { g ->
             val b = branch ?: g.repository.branch
-            val res = g.push().setRemote("origin").setCredentialsProvider(creds(token))
+            require(validBranch(b)) { "invalid branch name: $b" }
+            val res = g.push().setRemote("origin").setCredentialsProvider(creds(token, originOf(g)))
+                .setProgressMonitor(CancelMonitor(coroutineContext[kotlinx.coroutines.Job]))
                 .setRefSpecs(RefSpec("refs/heads/$b:refs/heads/$b")).call()
             res.joinToString("\n") { r -> r.remoteUpdates.joinToString("\n") { "${it.remoteName}: ${it.status}${it.message?.let { m -> " ($m)" } ?: ""}" } }
         }
     }
 
     suspend fun pull(dir: File, token: String?): String = withContext(Dispatchers.IO) {
-        Git.open(dir).use { g -> val r = g.pull().setCredentialsProvider(creds(token)).call(); if (r.isSuccessful) "OK" else r.toString() }
+        Git.open(dir).use { g -> val r = g.pull().setCredentialsProvider(creds(token, originOf(g))).setProgressMonitor(CancelMonitor(coroutineContext[kotlinx.coroutines.Job])).call(); if (r.isSuccessful) "OK" else r.toString() }
     }
 
     suspend fun log(dir: File, max: Int = 20): List<String> = withContext(Dispatchers.IO) {
@@ -189,7 +218,10 @@ object GitService {
 
     /** Discards unstaged changes of a file (restores the index version; deletes untracked files). */
     suspend fun discard(dir: File, path: String, untracked: Boolean) = withContext(Dispatchers.IO) {
-        if (untracked) File(dir, path).delete()
+        // v1.3.4 (GIT-03): only inside the repository, never through a symlink
+        val f = File(dir, path)
+        require(com.pocketagent.app.util.PathSafety.isInside(f.absoluteFile.parentFile ?: dir, dir) && !path.split('/').contains("..")) { "path outside the repository: $path" }
+        if (untracked) { if (com.pocketagent.app.util.SafeWalk.isLink(f) || f.isFile) java.nio.file.Files.deleteIfExists(f.toPath()) }
         else Git.open(dir).use { g -> g.checkout().addPath(path).call() }
         Unit
     }
@@ -261,6 +293,6 @@ object GitService {
     }
 
     suspend fun fetch(dir: File, token: String?): String = withContext(Dispatchers.IO) {
-        Git.open(dir).use { g -> g.fetch().setRemote("origin").setCredentialsProvider(creds(token)).call().messages.ifBlank { "fetched" } }
+        Git.open(dir).use { g -> g.fetch().setRemote("origin").setCredentialsProvider(creds(token, originOf(g))).setProgressMonitor(CancelMonitor(coroutineContext[kotlinx.coroutines.Job])).call().messages.ifBlank { "fetched" } }
     }
 }

@@ -77,6 +77,7 @@ class TermuxHomeRunTest {
     }
 
     private fun bash(script: String, cwd: File): Pair<Int, String> {
+        org.junit.Assume.assumeTrue("needs bash on the build machine", listOf("/bin/bash", "/usr/bin/bash").any { File(it).exists() })
         val p = ProcessBuilder("bash", "-c", script).directory(cwd).redirectErrorStream(false).start()
         val out = p.inputStream.bufferedReader().readText()
         assertTrue(p.waitFor(30, TimeUnit.SECONDS))

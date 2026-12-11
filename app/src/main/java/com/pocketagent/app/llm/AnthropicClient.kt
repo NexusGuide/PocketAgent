@@ -37,6 +37,7 @@ class AnthropicClient(private val p: ProviderConfig) : LlmClient {
                 }
                 "tool" -> add("user", buildJsonObject {
                     put("type", "tool_result"); put("tool_use_id", m.toolCallId ?: ""); put("content", m.content.ifEmpty { "(empty)" })
+                    if (m.isError) put("is_error", true)
                 })
                 else -> {
                     m.images.forEach { img ->
@@ -122,16 +123,17 @@ class AnthropicClient(private val p: ProviderConfig) : LlmClient {
                         outTok = u["output_tokens"]?.jsonPrimitive?.longOrNull ?: 0
                     }
                     "content_block_start" -> {
-                        val idx = o["index"]!!.jsonPrimitive.int
-                        val cb = o["content_block"]!!.jsonObject
-                        val type = cb["type"]!!.jsonPrimitive.content
+                        // v1.3.4 (LLM-01): a malformed / unknown block is skipped instead of crashing the stream
+                        val idx = o["index"]?.jsonPrimitive?.intOrNull ?: return@readSse
+                        val cb = o["content_block"] as? JsonObject ?: return@readSse
+                        val type = cb["type"]?.jsonPrimitive?.contentOrNull ?: return@readSse
                         blocks[idx] = Block(type, cb["id"]?.jsonPrimitive?.contentOrNull ?: "", cb["name"]?.jsonPrimitive?.contentOrNull ?: "")
                         if (type == "redacted_thinking") blocks[idx]!!.data = cb["data"]?.jsonPrimitive?.contentOrNull ?: ""
                         if (type == "text") cb["text"]?.jsonPrimitive?.contentOrNull?.let { if (it.isNotEmpty()) { blocks[idx]!!.sb.append(it); onDelta(it) } }
                     }
                     "content_block_delta" -> {
-                        val idx = o["index"]!!.jsonPrimitive.int
-                        val d = o["delta"]!!.jsonObject
+                        val idx = o["index"]?.jsonPrimitive?.intOrNull ?: return@readSse
+                        val d = o["delta"] as? JsonObject ?: return@readSse
                         val b = blocks[idx] ?: return@readSse
                         when (d["type"]?.jsonPrimitive?.contentOrNull) {
                             "text_delta" -> d["text"]?.jsonPrimitive?.contentOrNull?.let { b.sb.append(it); onDelta(it) }

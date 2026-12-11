@@ -54,7 +54,9 @@ class AgentService : Service() {
         goForeground()
         val agent = PocketAgentApp.instance.agent
         scope.launch {
-            combine(agent.running, agent.status, agent.statusArgs, agent.liveCommand, agent.stepNo) { r, s, a, lc, st -> listOf(r, s, a, lc, st) }.collect {
+            // v1.3.4 (EXEC-16): Terminal-tab and keep_running commands (ExecManager runs) keep the service too
+            combine(combine(agent.running, agent.status, agent.statusArgs, agent.liveCommand, agent.stepNo) { r, s, a, lc, st -> listOf(r, s, a, lc, st) },
+                agent.exec.runs) { a, b -> listOf(a, b) }.collect {
                 try { update(agent) } catch (e: CancellationException) { throw e } catch (e: Exception) { com.pocketagent.app.util.AppErrors.log("AgentService.update", e) }
             }
         }
@@ -62,11 +64,19 @@ class AgentService : Service() {
 
     private suspend fun update(agent: com.pocketagent.app.agent.AgentManager) {
                 val r = agent.running.value
+                val cmds = agent.exec.running()
+                if (r.isEmpty() && cmds.isNotEmpty()) {
+                    val text = cmds.joinToString("\n") { it.cmd.lineSequence().first().take(80) }
+                    if (canNotify(this@AgentService)) try {
+                        NotificationManagerCompat.from(this@AgentService).notify(ID_PROGRESS, build(resources.getQuantityString(R.plurals.notif_commands_running, cmds.size, cmds.size), text, null))
+                    } catch (_: SecurityException) {}
+                    return
+                }
                 if (r.isEmpty()) {
                     delay(2500)
                     // saved tasks are being resumed: give them a moment, then stop anyway (never a stuck notification)
                     if (agent.running.value.isEmpty() && agent.hasActiveTasks()) delay(10_000)
-                    if (agent.running.value.isEmpty()) {
+                    if (agent.running.value.isEmpty() && agent.exec.running().isEmpty()) {
                         val id = lastStartId
                         if (stopSelfResult(id)) { stopForeground(STOP_FOREGROUND_REMOVE); foreground = false }
                     }
@@ -104,6 +114,19 @@ class AgentService : Service() {
     }
 
     override fun onDestroy() { scope.cancel(); super.onDestroy() }
+
+    /**
+     * v1.3.4 (EXEC-17, targetSdk 35): Android 15 limits dataSync foreground services to ~6 h a day and then calls this; the
+     * service must stop within seconds or the app is killed. Running agents keep going until the process is reclaimed and
+     * resume from their saved step (ResumeWorker).
+     */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        com.pocketagent.app.util.AppErrors.log("AgentService.onTimeout", IllegalStateException("dataSync time limit reached (type $fgsType)"))
+        if (PocketAgentApp.instance.agent.hasActiveTasks()) ResumeWorker.schedule(this)
+        try { stopForeground(STOP_FOREGROUND_REMOVE) } catch (_: Exception) {}
+        foreground = false
+        stopSelf()
+    }
 
     private fun build(title: String, text: String, chatId: Long?): Notification {
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
@@ -176,7 +199,11 @@ class AgentService : Service() {
             try { NotificationManagerCompat.from(c).notify(finishId(chat.id), n) } catch (_: SecurityException) {}
         }
 
-        private fun approvalId(a: Approval) = if (a.messageId != null) 2000 + a.messageId.toInt() else 99
+        private fun approvalId(a: Approval) = when {
+            a.messageId != null -> 2000 + a.messageId.toInt()
+            a.key.startsWith("confirm:") -> 1000 + ((a.key.substringAfter(':').toLongOrNull() ?: 0L) % 900).toInt()   // v1.3.4: one per pending approval
+            else -> 99
+        }
 
         /** An approval request with Approve / Deny buttons (shown only while the app is in the background). */
         fun notifyApproval(c: Context, a: Approval) {
