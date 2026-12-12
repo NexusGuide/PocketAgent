@@ -52,6 +52,8 @@ fun SkillsScreen(nav: NavController, project: String?) {
                     Column(Modifier.padding(12.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Ltr { Text(s.name, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f)) }
+                            if (s.author == com.pocketagent.app.agent.SkillWrites.AUTHOR) AssistChip(onClick = { editing = s }, label = { Text(stringResource(R.string.skill_by_agent), fontSize = 11.sp) },
+                                modifier = Modifier.padding(end = 6.dp))
                             AssistChip(onClick = {}, label = { Text(sourceLabel(s.source), fontSize = 11.sp) })
                         }
                         Text(s.description, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -82,7 +84,7 @@ fun SkillsScreen(nav: NavController, project: String?) {
         }, confirmButton = {
             TextButton(enabled = name.isNotBlank(), onClick = {
                 if (s.file != null && s.name != name) s.file.delete()
-                app.agent.skills.save(name, desc, body, if (scopeProject) root else null)
+                app.agent.skills.save(name, desc, body, if (scopeProject) root else null, author = s.author)
                 editing = null; version++
             }) { Text(stringResource(R.string.save)) }
         }, dismissButton = { TextButton(onClick = { editing = null }) { Text(stringResource(R.string.cancel)) } })

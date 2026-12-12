@@ -93,6 +93,37 @@ object GitService {
         }
     }
 
+    /** v1.4 batch 2 (@branch): the current branch against its base. [base] null = no main/master to compare with. */
+    data class BranchDiff(val branch: String, val base: String?, val commits: Int, val diff: String)
+
+    /**
+     * Committed changes of the current branch since it left main/master (merge base → HEAD), like `git diff main...HEAD`.
+     * Base candidates: local main, master, then origin/main, origin/master (never the branch itself).
+     */
+    suspend fun branchDiff(dir: File): BranchDiff = withContext(Dispatchers.IO) {
+        Git.open(dir).use { g ->
+            val repo = g.repository
+            val branch = repo.branch ?: "HEAD"
+            val head = repo.resolve("HEAD") ?: return@use BranchDiff(branch, null, 0, "")
+            val candidates = listOf("main" to "refs/heads/main", "master" to "refs/heads/master", "origin/main" to "refs/remotes/origin/main", "origin/master" to "refs/remotes/origin/master")
+            val (baseName, baseId) = candidates.filter { (n, _) -> n != branch }.firstNotNullOfOrNull { (n, ref) ->
+                repo.exactRef(ref)?.objectId?.let { n to it }
+            } ?: return@use BranchDiff(branch, null, 0, "")
+            val mergeBase = org.eclipse.jgit.revwalk.RevWalk(repo).use { rw ->
+                rw.revFilter = org.eclipse.jgit.revwalk.filter.RevFilter.MERGE_BASE
+                rw.markStart(rw.parseCommit(head)); rw.markStart(rw.parseCommit(baseId))
+                rw.next()
+            } ?: return@use BranchDiff(branch, baseName, 0, "(no common history with $baseName)")
+            val commits = g.log().addRange(mergeBase, head).call().count()
+            val out = ByteArrayOutputStream()
+            org.eclipse.jgit.revwalk.RevWalk(repo).use { rw ->
+                val a = rw.parseCommit(mergeBase).tree; val b = rw.parseCommit(head).tree
+                org.eclipse.jgit.diff.DiffFormatter(out).use { df -> df.setRepository(repo); df.format(a, b) }
+            }
+            BranchDiff(branch, baseName, commits, out.toString(Charsets.UTF_8.name()))
+        }
+    }
+
     suspend fun diff(dir: File, staged: Boolean = false, path: String? = null): String = withContext(Dispatchers.IO) {
         Git.open(dir).use { g ->
             val out = ByteArrayOutputStream()

@@ -754,4 +754,18 @@
     <string name="composer_steer_hint">Message the agent while it works…</string>
     <string name="steer_returned">Queued messages are back in the composer</string>
     <string name="status_awaiting_answer">Waiting for your answer</string>
+    <string name="plan_card_saved">Plan saved</string>
+    <string name="plan_card_pinned">Plan pinned for the agent</string>
+    <string name="plan_edit">Edit</string>
+    <string name="plan_unpin">Unpin</string>
+    <string name="plan_build">Build plan</string>
+    <string name="plan_missing">The plan file is missing</string>
+    <string name="slash_kind_builtin">command</string>
+    <string name="slash_kind_skill">skill</string>
+    <string name="slash_kind_custom">custom</string>
+    <string name="slash_mode_switched">Mode: %1$s</string>
+    <string name="confirm_skill_create">The agent wants to save a new skill</string>
+    <string name="confirm_skill_patch">The agent wants to update a skill</string>
+    <string name="skill_by_agent">by agent</string>
+    <string name="search_chats_project">Search chats…</string>
 </resources>

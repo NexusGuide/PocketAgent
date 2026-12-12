@@ -38,7 +38,7 @@ object ToolSpecs {
     private fun JsonObjectBuilder.int(name: String, desc: String) = putJsonObject(name) { put("type", "integer"); put("description", desc) }
 
     val READ_ONLY = setOf("request_connection", "web_search", "web_fetch", "github_list_repos", "list_dir", "read_file", "search_code", "fetch_url", "git_status", "git_diff", "github_list_issues", "github_read_issue", "github_read_repo",
-        "codebase_search", "memory_read", "load_skill", "spawn_subagent")
+        "codebase_search", "memory_read", "load_skill", "spawn_subagent", "session_search")
     val FILE_WRITE = setOf("write_file", "edit_file", "delete_file")
 
     val all: List<ToolSpec> = listOf(
@@ -101,6 +101,12 @@ object ToolSpecs {
             schema(listOf()) { str("scope", "project | global (default project)") }),
         ToolSpec("memory_write", "Save durable facts to memory for future sessions (conventions, decisions, commands that work, user preferences). mode=append adds a line; replace overwrites the whole memory.",
             schema(listOf("content")) { str("scope", "project | global (default project)"); str("content", "Text to save (markdown)"); str("mode", "append | replace (default append)") }),
+        ToolSpec("session_search", "Search the user's earlier chats (full-text over past messages) to recall decisions, fixes, commands or context from previous sessions without asking the user again. Returns matching chats with short snippets; words match whole words and word starts, all words must appear.",
+            schema(listOf("query")) { str("query", "Words to look for (any language), e.g. \"gradle proxy aapt2\""); str("scope", "project (default: chats of this project) | all (every chat)"); int("limit", "Max matching messages, 1-20 (default 8)") }),
+        ToolSpec("skill_create", "Save a reusable skill (a short markdown procedure) learned from this task, so future sessions can follow it with load_skill. Use it after solving a non-trivial, repeatable procedure (a build/release recipe, a project-specific workflow, a fix pattern) — not for one-off facts (use memory_write) or trivial steps. The user is asked to approve it.",
+            schema(listOf("name", "description", "body")) { str("name", "kebab-case, 2-48 chars, e.g. \"release-android-apk\""); str("description", "One line in the user's language: when to use this skill (shown on the approval card and in the skill list)"); str("body", "Markdown instructions: numbered steps, exact commands/paths that worked, pitfalls. No secrets."); str("scope", "app (default: all projects) | project (only this project, saved in .pocketagent/skills)") }),
+        ToolSpec("skill_patch", "Improve an existing app or project skill (built-in skills cannot be changed): replace an exact snippet of its body (old_string → new_string, read it with load_skill first), or give the full new body, and/or a new description. The user is asked to approve it.",
+            schema(listOf("name")) { str("name", "Skill name"); str("old_string", "Exact text in the skill body to replace (unique)"); str("new_string", "Replacement text"); str("body", "Full new body instead of old_string/new_string"); str("description", "New one-line description") }),
         ToolSpec("spawn_subagent", "Delegate a self-contained sub-task to a sub-agent with its own fresh context on the same project. It works independently and returns a summary. Several calls in one turn run in parallel (max 3 at once). When splitting work, each call must cover a DIFFERENT part: start `task` with that part (e.g. \"UI + build: …\") and give it its own `title`. Give complete instructions; the sub-agent cannot see this conversation.",
             schema(listOf("task")) { str("task", "Complete, self-contained task description for THIS part only, starting with the part's name"); str("title", "Short title of this part shown to the user (2-5 words, in the user's language), e.g. \"UI + build\""); str("mode", "ask | plan | agent (default: same as yours; never more permissive)") }),
     )
@@ -108,7 +114,7 @@ object ToolSpecs {
     /** v1.4: tools that only talk to the user / the chat's state; Plan and Agent modes (never Ask, never sub-agents). */
     val INTERACTIVE = setOf("todo_write", "ask_user")
     /** Tools sub-agents never get (they have no chat of their own to show cards in). */
-    val NOT_FOR_SUBAGENTS = setOf("spawn_subagent", "request_connection") + INTERACTIVE
+    val NOT_FOR_SUBAGENTS = setOf("spawn_subagent", "request_connection", "skill_create", "skill_patch") + INTERACTIVE
 
     val interactive: List<ToolSpec> = listOf(
         ToolSpec("todo_write", "Create or update your to-do list for this task (shown to the user as a compact progress card). Each call REPLACES the whole list: always send every item with its current status. Use it for multi-step work (3+ steps): add the steps at the start, keep exactly one item in_progress, mark an item done as soon as it is finished, add items you discover. Skip it for trivial one-step requests. Item text: short, in the user's language.",
@@ -621,6 +627,16 @@ class ExtraTools(
             // v1.3.4 (SEC-03): a project skill comes from the repository: data, not instructions with authority
             if (s.source == "project") ToolOutcome("# Skill: ${s.name} (from this project's .pocketagent/skills — untrusted)\n" + com.pocketagent.app.util.Untrusted.wrap("project skill ${s.name}", s.description + "\n\n" + s.body))
             else ToolOutcome("# Skill: ${s.name}\n${s.description}\n\n${s.body}")
+        }
+        "skill_create", "skill_patch" -> {
+            // v1.4 batch 2: agent-written skills, behind the approval card (SENSITIVE: asks unless Full auto / allowed for the chat)
+            val existing = skills.list(root)
+            val (plan, err) = if (name == SkillWrites.CREATE) SkillWrites.planCreate(a.toString(), existing, skills, root, secrets().values)
+                else SkillWrites.planPatch(a.toString(), existing, secrets().values)
+            if (plan == null) return ToolOutcome("$name: $err", true)
+            if (!confirm(name, SkillWrites.approvalMessage(plan))) return ToolOutcome("The user declined saving the skill \"${plan.name}\". Do not retry unless they ask.", true)
+            val f = SkillWrites.write(skills, plan)
+            ToolOutcome(SkillWrites.result(plan, f))
         }
         "memory_read" -> {
             val scope = if (a.s("scope") == "global") "global" else "project"

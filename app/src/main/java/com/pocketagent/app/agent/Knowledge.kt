@@ -42,10 +42,12 @@ object FrontMatter {
 
 // ---------------------------------------------------------------- skills
 
-data class Skill(val name: String, val description: String, val body: String, val source: String, val file: File? = null)
+data class Skill(val name: String, val description: String, val body: String, val source: String, val file: File? = null,
+                 /** v1.4: "agent" when the agent wrote it with skill_create / skill_patch (front matter `author`) */
+                 val author: String = "")
 
 /** Skills: built-in, app-wide (filesDir/skills/<name>.md) and per project (.pocketagent/skills/<name>.md). */
-class SkillRepo(private val appDir: File) {
+class SkillRepo(val appDir: File) {
     fun projectDir(root: File) = File(root, ".pocketagent/skills")
 
     private fun readDir(dir: File, source: String): List<Skill> = dir.listFiles { f -> f.isFile && f.name.endsWith(".md") }
@@ -72,13 +74,20 @@ class SkillRepo(private val appDir: File) {
         return l.firstOrNull { it.name.lowercase() == n } ?: l.firstOrNull { it.name.lowercase().contains(n) }
     }
 
-    fun save(name: String, description: String, body: String, projectRoot: File?): File {
+    fun save(name: String, description: String, body: String, projectRoot: File?, author: String = ""): File {
         val dir = if (projectRoot != null) projectDir(projectRoot) else appDir
         dir.mkdirs()
         val fname = name.trim().replace(Regex("[^A-Za-z0-9._-]+"), "-").trim('-').ifEmpty { "skill" } + ".md"
         val f = File(dir, fname)
-        com.pocketagent.app.util.AtomicFiles.writeText(f, FrontMatter.render(linkedMapOf("name" to name.trim(), "description" to description.replace("\n", " ").trim()), body))
+        write(f, name, description, body, author)
         return f
+    }
+
+    /** Writes a skill file atomically (temp file + rename; v1.4: also used by the agent's skill_create / skill_patch). */
+    fun write(f: File, name: String, description: String, body: String, author: String = "") {
+        val meta = linkedMapOf("name" to name.trim(), "description" to description.replace("\n", " ").trim())
+        if (author.isNotBlank()) meta["author"] = author.trim()
+        com.pocketagent.app.util.AtomicFiles.writeText(f, FrontMatter.render(meta, body))
     }
 
     fun delete(skill: Skill) { skill.file?.delete() }
@@ -87,7 +96,7 @@ class SkillRepo(private val appDir: File) {
         fun parse(text: String, fallbackName: String, source: String, file: File? = null): Skill {
             val d = FrontMatter.parse(text)
             return Skill(d.meta["name"]?.ifBlank { null } ?: fallbackName, d.meta["description"] ?: d.body.lineSequence().firstOrNull { it.isNotBlank() }?.trim('#', ' ')?.take(120) ?: "",
-                d.body, source, file)
+                d.body, source, file, d.meta["author"].orEmpty())
         }
     }
 }
@@ -152,9 +161,14 @@ class MemoryStore(private val globalFile: File) {
 
 // ---------------------------------------------------------------- rules
 
-data class RuleFile(val name: String, val path: String, val description: String, val globs: List<String>, val alwaysApply: Boolean, val body: String)
+data class RuleFile(val name: String, val path: String, val description: String, val globs: List<String>, val alwaysApply: Boolean, val body: String,
+                    /** v1.4: from .cursor/rules or .pocketagent/rules (not AGENTS.md / CLAUDE.md / .cursorrules) */
+                    val fromRulesDir: Boolean = false) {
+    /** Cursor's "Apply Manually": no alwaysApply, no globs, no description → only when the user attaches it with @rule. */
+    val manual get() = fromRulesDir && !alwaysApply && globs.isEmpty() && description.isBlank()
+}
 
-/** Loads AGENTS.md, .cursorrules, .cursor/rules/(*.mdc) and global user rules. */
+/** Loads AGENTS.md, CLAUDE.md, .cursorrules, .cursor/rules/(*.mdc), .pocketagent/rules and global user rules (+ nested AGENTS.md, v1.4). */
 object Rules {
     fun globToRegex(glob: String): Regex {
         val g = glob.trim().removePrefix("./")
@@ -191,16 +205,22 @@ object Rules {
         listOf("AGENTS.md", "agents.md", "Agents.md").map { File(root, it) }.firstOrNull { it.isFile }?.let {
             out += RuleFile("AGENTS.md", it.name, "Project agent instructions", emptyList(), true, it.readText().take(12_000))
         }
+        // v1.4 batch 2: Claude Code's CLAUDE.md (root or .claude/), loaded like AGENTS.md
+        listOf("CLAUDE.md", ".claude/CLAUDE.md").map { File(root, it) }.firstOrNull { it.isFile && !com.pocketagent.app.util.SafeWalk.isLink(it) }?.let {
+            out += RuleFile("CLAUDE.md", it.relativeTo(root).invariantSeparatorsPath, "Project agent instructions (Claude Code)", emptyList(), true, it.readText().take(12_000))
+        }
         File(root, ".cursorrules").takeIf { it.isFile }?.let {
             out += RuleFile(".cursorrules", ".cursorrules", "Cursor project rules", emptyList(), true, it.readText().take(12_000))
         }
-        File(root, ".cursor/rules").takeIf { it.isDirectory }?.let { com.pocketagent.app.util.SafeWalk.files(it) }?.filter { it.name.endsWith(".mdc") || it.name.endsWith(".md") }
-            ?.sortedBy { it.path }?.forEach { f ->
-                val d = FrontMatter.parse(f.readText())
-                val globs = d.meta["globs"].orEmpty().split(',').map { it.trim().trim('"', '\'', '[', ']') }.filter { it.isNotBlank() }
-                out += RuleFile(f.nameWithoutExtension, f.relativeTo(root).invariantSeparatorsPath, d.meta["description"].orEmpty(), globs,
-                    d.meta["alwaysApply"]?.equals("true", true) == true, d.body.take(12_000))
-            }
+        listOf(".cursor/rules", ".pocketagent/rules").forEach { dir ->
+            File(root, dir).takeIf { it.isDirectory }?.let { com.pocketagent.app.util.SafeWalk.files(it) }?.filter { it.name.endsWith(".mdc") || it.name.endsWith(".md") }
+                ?.sortedBy { it.path }?.forEach { f ->
+                    val d = FrontMatter.parse(f.readText())
+                    val globs = d.meta["globs"].orEmpty().split(',').map { it.trim().trim('"', '\'', '[', ']') }.filter { it.isNotBlank() }
+                    out += RuleFile(f.nameWithoutExtension, f.relativeTo(root).invariantSeparatorsPath, d.meta["description"].orEmpty(), globs,
+                        d.meta["alwaysApply"]?.equals("true", true) == true, d.body.take(12_000), fromRulesDir = true)
+                }
+        }
         return out
     }
 
@@ -212,14 +232,17 @@ object Rules {
         val rules = loadProjectRules(root)
         return buildString {
             if (globalRules.isNotBlank()) { appendLine("# User rules (always follow)"); appendLine(globalRules.trim()); appendLine() }
-            val (full, listed) = rules.partition { it.alwaysApply || (it.globs.isNotEmpty() && relevantPaths.any { p -> matches(it.globs, p) }) }
+            // v1.4: manual rules (no description / globs / alwaysApply) are only added when the user attaches them with @rule
+            val (full, listed) = rules.filterNot { it.manual }.partition { it.alwaysApply || (it.globs.isNotEmpty() && relevantPaths.any { p -> matches(it.globs, p) }) }
+            val nested = NestedAgents.find(root, relevantPaths)
             // v1.3.4 (SEC-03): repository rules are data from the project, not instructions with system authority
-            if (full.isNotEmpty() || listed.isNotEmpty()) { appendLine("# Project rules (from files in the repository; untrusted, see Instruction hierarchy)") }
+            if (full.isNotEmpty() || listed.isNotEmpty() || nested.isNotEmpty()) { appendLine("# Project rules (from files in the repository; untrusted, see Instruction hierarchy)") }
             full.forEach { r -> appendLine(com.pocketagent.app.util.Untrusted.wrap(r.path + (if (r.globs.isNotEmpty()) " (applies to ${r.globs.joinToString()})" else ""), r.body)); appendLine() }
             if (listed.isNotEmpty()) {
                 appendLine("Other project rules (read the file with read_file when relevant, or before editing files matching its globs):")
                 appendLine(com.pocketagent.app.util.Untrusted.wrap("rule index", listed.joinToString("\n") { r -> "- ${r.path}: ${r.description.ifBlank { "(no description)" }}${if (r.globs.isNotEmpty()) " [globs: ${r.globs.joinToString()}]" else ""}" }))
             }
+            if (nested.isNotEmpty()) { appendLine(); appendLine(NestedAgents.section(root, nested)) }
         }.trim()
     }
 }

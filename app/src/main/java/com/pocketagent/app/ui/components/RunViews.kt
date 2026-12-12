@@ -76,6 +76,8 @@ fun RunBlock(
     onContinue: (() -> Unit)?, answer: @Composable (MessageEntity) -> Unit, onRetry: (() -> Unit)? = null,
     /** v1.4: the to-do progress card pinned at the top of the run that wrote the list */
     todoCard: (@Composable () -> Unit)? = null,
+    /** v1.4 batch 2: the saved plan's card (relative path) under the plan answer */
+    planCard: (@Composable (String) -> Unit)? = null,
 ) {
     val lang = uiLang()
     var expanded by rememberSaveable(key) { mutableStateOf(detailsDefault && live.running) }
@@ -98,6 +100,7 @@ fun RunBlock(
             color = MaterialTheme.colorScheme.error, modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
                 .background(MaterialTheme.colorScheme.error.copy(alpha = 0.08f)).padding(horizontal = 12.dp, vertical = 8.dp))
         run.answerId?.let { id -> byId[id]?.let { answer(it) } }
+        if (planCard != null && !live.running) run.plans.forEach { p -> planCard(p) }
         // v1.3.3: also while the run works, so automatic edits show up at once as collapsed file +N −M rows (tap → diff)
         if (run.changed.isNotEmpty()) ChangedFilesCard(run.changed, byId, collapsed = live.running)
         run.notes.forEach { n ->

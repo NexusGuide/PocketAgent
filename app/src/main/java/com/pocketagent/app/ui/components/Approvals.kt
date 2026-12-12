@@ -64,6 +64,8 @@ private fun confirmTitle(title: String): String = when (title) {
     "git push" -> stringResource(R.string.confirm_git_push)
     "Pull Request" -> stringResource(R.string.confirm_pr)
     "http_request" -> stringResource(R.string.confirm_http)
+    "skill_create" -> stringResource(R.string.confirm_skill_create)
+    "skill_patch" -> stringResource(R.string.confirm_skill_patch)
     else -> title.ifBlank { stringResource(R.string.confirm_generic) }
 }
 

@@ -65,6 +65,28 @@ data class TerminalEntry(
     val durationMs: Long = 0,
 )
 
+/**
+ * v1.4 batch 2: full-text index over messages.content (FTS4, external content = `messages`, kept in sync by Room's
+ * triggers). Used by session search (the `session_search` tool and the chat-list search box).
+ */
+@Fts4(contentEntity = MessageEntity::class)
+@Entity(tableName = "messages_fts")
+data class MessageFts(
+    @PrimaryKey @ColumnInfo(name = "rowid") val rowid: Long,
+    val content: String,
+)
+
+/** One session-search hit: a message of a chat whose text matched, with a short highlighted snippet. */
+data class SessionHit(
+    val chatId: Long,
+    val messageId: Long,
+    val role: String,
+    val title: String,
+    val projectName: String,
+    val snippet: String,
+    val createdAt: Long,
+)
+
 /** v1.2: per-project settings kept outside the project folder (so they are never committed). */
 @Entity(tableName = "project_settings")
 data class ProjectSettingsEntity(
@@ -138,6 +160,24 @@ interface ChatDao {
         "(SELECT chatId FROM messages WHERE role IN ('user','assistant') AND content LIKE :pattern ESCAPE '\\')) ORDER BY updatedAt DESC")
     fun searchChats(project: String, pattern: String): Flow<List<ChatEntity>>
 
+    /** v1.4: session search — FTS4 MATCH over user/assistant messages of every chat ([SESSION_SEARCH_SQL]). */
+    @Query(AppDatabase.SESSION_SEARCH_SQL)
+    suspend fun searchSessions(match: String, project: String?, excludeChat: Long, limit: Int): List<SessionHit>
+
+    /** v1.4: chat-list search — chats of [project] whose title contains [pattern] (LIKE) or whose messages match [match] (FTS). */
+    @Query("SELECT * FROM chats WHERE projectName = :project AND (title LIKE :pattern ESCAPE '\\' OR id IN " +
+        "(SELECT m.chatId FROM messages m JOIN messages_fts ON messages_fts.rowid = m.id WHERE messages_fts MATCH :match AND m.role IN ('user','assistant'))) ORDER BY updatedAt DESC")
+    fun searchChatsFts(project: String, pattern: String, match: String): Flow<List<ChatEntity>>
+
+    @Query(AppDatabase.SESSION_SEARCH_SQL)
+    fun searchSessionsFlow(match: String, project: String?, excludeChat: Long, limit: Int): Flow<List<SessionHit>>
+
+    @Query("SELECT * FROM chats WHERE projectName = :project AND id != :exclude ORDER BY updatedAt DESC LIMIT :limit")
+    suspend fun otherChats(project: String, exclude: Long, limit: Int = 50): List<ChatEntity>
+
+    @Query("SELECT * FROM terminal WHERE projectName = :project ORDER BY id DESC LIMIT :limit")
+    suspend fun lastTerminal(project: String, limit: Int): List<TerminalEntry>
+
     @Query("DELETE FROM messages WHERE id = :id")
     suspend fun deleteMessage(id: Long)
 
@@ -161,7 +201,7 @@ interface ChatDao {
     @Query("DELETE FROM terminal WHERE projectName = :project") suspend fun clearTerminal(project: String)
 }
 
-@Database(entities = [ChatEntity::class, MessageEntity::class, TerminalEntry::class, ProjectSettingsEntity::class], version = 5, exportSchema = true)
+@Database(entities = [ChatEntity::class, MessageEntity::class, TerminalEntry::class, ProjectSettingsEntity::class, MessageFts::class], version = 6, exportSchema = true)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun chatDao(): ChatDao
     companion object {
@@ -198,12 +238,38 @@ abstract class AppDatabase : RoomDatabase() {
             override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) { MIGRATION_4_5_SQL.forEach { db.execSQL(it) } }
         }
 
+        /**
+         * v1.4 batch 2: messages_fts (FTS4 over messages.content, external content) + Room's sync triggers, then a rebuild
+         * so existing messages are searchable. SQL mirrors schemas/6.json (checked by MigrationTest).
+         */
+        val MIGRATION_5_6_SQL = listOf(
+            "CREATE VIRTUAL TABLE IF NOT EXISTS `messages_fts` USING FTS4(`content` TEXT NOT NULL, content=`messages`)",
+            "CREATE TRIGGER IF NOT EXISTS room_fts_content_sync_messages_fts_BEFORE_UPDATE BEFORE UPDATE ON `messages` BEGIN DELETE FROM `messages_fts` WHERE `docid`=OLD.`rowid`; END",
+            "CREATE TRIGGER IF NOT EXISTS room_fts_content_sync_messages_fts_BEFORE_DELETE BEFORE DELETE ON `messages` BEGIN DELETE FROM `messages_fts` WHERE `docid`=OLD.`rowid`; END",
+            "CREATE TRIGGER IF NOT EXISTS room_fts_content_sync_messages_fts_AFTER_UPDATE AFTER UPDATE ON `messages` BEGIN INSERT INTO `messages_fts`(`docid`, `content`) VALUES (NEW.`rowid`, NEW.`content`); END",
+            "CREATE TRIGGER IF NOT EXISTS room_fts_content_sync_messages_fts_AFTER_INSERT AFTER INSERT ON `messages` BEGIN INSERT INTO `messages_fts`(`docid`, `content`) VALUES (NEW.`rowid`, NEW.`content`); END",
+            "INSERT INTO `messages_fts`(`messages_fts`) VALUES ('rebuild')",
+        )
+        val MIGRATION_5_6 = object : androidx.room.migration.Migration(5, 6) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) { MIGRATION_5_6_SQL.forEach { db.execSQL(it) } }
+        }
+
+        /**
+         * Session search: user/assistant messages matching the FTS query [match], newest first, optionally limited to one
+         * project (:project NULL = all) and leaving out one chat (the one asking). Snippet marks hits with « ».
+         */
+        const val SESSION_SEARCH_SQL = "SELECT m.chatId AS chatId, m.id AS messageId, m.role AS role, c.title AS title, c.projectName AS projectName, " +
+            "snippet(messages_fts, '«', '»', '…', -1, 12) AS snippet, m.createdAt AS createdAt " +
+            "FROM messages_fts JOIN messages m ON m.id = messages_fts.rowid JOIN chats c ON c.id = m.chatId " +
+            "WHERE messages_fts MATCH :match AND m.role IN ('user','assistant') AND (:project IS NULL OR c.projectName = :project) AND m.chatId != :excludeChat " +
+            "ORDER BY m.createdAt DESC LIMIT :limit"
+
         /** Escapes a user search term for a LIKE pattern with ESCAPE '\\' and wraps it in %…%. */
         fun likePattern(term: String): String = "%" + term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
 
 
         fun build(context: Context) = Room.databaseBuilder(context, AppDatabase::class.java, "pocketagent.db")
-            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
             .fallbackToDestructiveMigrationOnDowngrade()
             .build()
     }

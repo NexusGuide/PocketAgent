@@ -74,6 +74,9 @@ object StepLabels {
             "load_skill" -> (if (fa) "مهارت: " else "Skill: ") + (a.s("name") ?: "")
             "memory_read" -> if (fa) "خواندن حافظه" else "Read memory"
             "memory_write" -> if (fa) "ذخیره در حافظه" else "Save to memory"
+            "skill_create" -> (if (fa) "ذخیرهٔ مهارت " else "Save skill ") + ltr(a.s("name") ?: "", lang)
+            "skill_patch" -> (if (fa) "به‌روزرسانی مهارت " else "Update skill ") + ltr(a.s("name") ?: "", lang)
+            "session_search" -> (if (fa) "جستجو در گفتگوهای قبلی: " else "Search past chats: ") + one(a.s("query") ?: "")
             "request_connection" -> if (fa) "درخواست اتصال" else "Connection request"
             "ask_user" -> (if (fa) "پرسش: " else "Question: ") + one(a.s("question") ?: "")
             "todo_write" -> if (fa) "به‌روزرسانی فهرست کارها" else "Update to-dos"
@@ -246,6 +249,8 @@ data class RunSummary(
     val hasTodos: Boolean = false,
     /** v1.4: ask_user questions of this run that were answered / expired / cancelled (one compact line each) */
     val asked: List<RunMsg> = emptyList(),
+    /** v1.4 batch 2: plan files this (Plan-mode) run saved — the plan card with «Build plan» (relative paths) */
+    val plans: List<String> = emptyList(),
 ) {
     enum class State { RUNNING, AWAITING, DONE, STOPPED, FAILED, MAX_STEPS }
     sealed class Step { abstract val id: Long }
@@ -266,6 +271,7 @@ data class RunSummary(
         fun build(user: RunMsg?, msgs: List<RunMsg>, running: Boolean): RunSummary {
             val steps = ArrayList<Step>()
             val pending = ArrayList<RunMsg>(); val conns = ArrayList<RunMsg>(); val notes = ArrayList<RunMsg>(); val questions = ArrayList<RunMsg>(); val asked = ArrayList<RunMsg>()
+            val plans = ArrayList<String>()
             var hasTodos = false
             val totals = LinkedHashMap<String, FileTotal>()
             var error: String? = null; var stopped = false; var max: Int? = null; var tools = 0
@@ -291,6 +297,7 @@ data class RunSummary(
                     val lim = StepLimit.parse(m.content)
                     when {
                         StopRule.isNudge(m.content) -> {}   // hidden "continue" nudge sent to the model
+                        com.pocketagent.app.agent.Plans.parseNote(m.content) != null -> plans += com.pocketagent.app.agent.Plans.parseNote(m.content)!!
                         lim != null -> max = lim
                         m.content.startsWith("⏹") -> stopped = true
                         m.isError -> error = m.content.removePrefix("⚠").trim()
@@ -313,7 +320,7 @@ data class RunSummary(
             }
             val start = user?.createdAt ?: msgs.firstOrNull()?.createdAt ?: 0
             val end = msgs.lastOrNull()?.createdAt ?: start
-            return RunSummary(state, steps, answer?.id, pending, conns, totals.values.toList(), tools, start, end, error, max, notes, questions, hasTodos, asked)
+            return RunSummary(state, steps, answer?.id, pending, conns, totals.values.toList(), tools, start, end, error, max, notes, questions, hasTodos, asked, plans.distinct())
         }
     }
 }
