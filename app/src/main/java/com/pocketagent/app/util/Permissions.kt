@@ -76,6 +76,24 @@ object PermPolicy {
     /** Kind of a file-change tool call. */
     fun forChange(kind: String): PermKind = if (kind == "delete") PermKind.DELETE else PermKind.EDIT
 
+    /**
+     * v1.4 batch 2: agent-written skills (`skill_create`, `skill_patch`) follow their own switch, Settings → Permissions →
+     * «تأیید قبل از ذخیرهٔ مهارت» / "Ask before saving skills" (default off, like Hermes agent), not the permission mode:
+     * off = saved without a card in every mode (a quiet "skill saved" step, the «نوشتهٔ ایجنت» chip in Skills);
+     * on = the plain-language card in every mode, also Full auto, and «allow for this chat» / «for this project» never skip it.
+     */
+    val SKILL_WRITE_TITLES: Set<String> = setOf("skill_create", "skill_patch")
+    fun isSkillWrite(title: String): Boolean = title in SKILL_WRITE_TITLES
+
+    /**
+     * The kind a confirmation with [title] asks for, or null when it runs without asking. [kinds] = its classified kinds.
+     * Skill writes depend only on [askBeforeSkills]; everything else follows [askingKind].
+     */
+    fun askingKindFor(title: String, mode: PermMode, auto: Set<PermKind>, kinds: Set<PermKind>, chatAllowed: Set<PermKind> = emptySet(),
+                      askBeforeSkills: Boolean = false): PermKind? =
+        if (isSkillWrite(title)) (if (askBeforeSkills) kinds.maxByOrNull { it.ordinal } ?: PermKind.SENSITIVE else null)
+        else askingKind(mode, auto, kinds, chatAllowed)
+
     /** Kinds of a confirmation by its title (non-command confirmations). */
     fun forTitle(title: String): PermKind = when (title) {
         "install_package" -> PermKind.INSTALL

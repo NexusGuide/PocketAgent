@@ -331,6 +331,65 @@ class V14Batch2Test {
         val all = names(AgentMode.AGENT); assertEquals(all.size, all.toSet().size)
     }
 
+    @Test fun skillWritesFollowTheAskBeforeSavingSwitch() {
+        val sens = setOf(PermKind.SENSITIVE)
+        val everything = PermKind.entries.toSet()
+        for (t in listOf("skill_create", "skill_patch")) {
+            assertTrue(PermPolicy.isSkillWrite(t))
+            for (m in PermMode.entries) {
+                // off (the default): no card in any mode, also "Ask for everything"
+                assertNull("$t in $m (off)", PermPolicy.askingKindFor(t, m, PermPolicy.DEFAULT_AUTO, sens))
+                assertNull("$t in $m (off)", PermPolicy.askingKindFor(t, m, emptySet(), sens, emptySet(), askBeforeSkills = false))
+                // on: the card in every mode, also Full auto; nothing allowed for the chat / project skips it
+                assertEquals("$t in $m (on)", PermKind.SENSITIVE, PermPolicy.askingKindFor(t, m, PermPolicy.DEFAULT_AUTO, sens, emptySet(), askBeforeSkills = true))
+                assertEquals("$t in $m (on, all allowed)", PermKind.SENSITIVE, PermPolicy.askingKindFor(t, m, PermKind.TOGGLES.toSet(), sens, everything, askBeforeSkills = true))
+            }
+        }
+        assertFalse(com.pocketagent.app.data.Settings().askBeforeSkills)
+        // everything else keeps its behaviour whatever the switch: Full auto never asks, chat allowance skips
+        for (t in listOf("memory_write", "http_request_secret", "network_private", "install_package", "git push")) {
+            assertFalse(PermPolicy.isSkillWrite(t))
+            val k = setOf(PermPolicy.forTitle(t))
+            for (sw in listOf(false, true)) {
+                assertNull(PermPolicy.askingKindFor(t, PermMode.FULL_AUTO, PermPolicy.DEFAULT_AUTO, k, emptySet(), sw))
+                assertNull(PermPolicy.askingKindFor(t, PermMode.AUTO, PermPolicy.DEFAULT_AUTO, k, k, sw))
+                assertEquals(PermPolicy.askingKind(PermMode.AUTO, PermPolicy.DEFAULT_AUTO, k), PermPolicy.askingKindFor(t, PermMode.AUTO, PermPolicy.DEFAULT_AUTO, k, emptySet(), sw))
+                assertEquals(PermPolicy.askingKind(PermMode.ASK_ALL, emptySet(), k), PermPolicy.askingKindFor(t, PermMode.ASK_ALL, emptySet(), k, emptySet(), sw))
+            }
+        }
+    }
+
+    @Test fun skillToolsSaveWithoutCardWhenSwitchOff() = runBlocking<Unit> {
+        val app = tmp("skills-off"); val proj = tmp("proj-off")
+        val repo = SkillRepo(app)
+        val asked = mutableListOf<String>()
+        val ex = ExtraTools(proj, repo, MemoryStore(File(app, "mem.md")), { mapOf("K" to "supersecretvalue") }, { t, _ -> asked += t; false },
+            askBeforeSkills = { false })
+        val ok = ex.execute("skill_create", buildJsonObject { put("name", "release-apk"); put("description", "ساخت APK"); put("body", "1. assembleRelease") })!!
+        assertFalse(ok.text, ok.isError)
+        assertEquals(SkillWrites.AUTHOR, repo.find("release-apk", proj)!!.author)
+        val pr = ex.execute("skill_patch", buildJsonObject { put("name", "release-apk"); put("old_string", "assembleRelease"); put("new_string", "assembleRelease lintRelease") })!!
+        assertFalse(pr.text, pr.isError)
+        val s = repo.find("release-apk", proj)!!
+        assertTrue(s.body.contains("lintRelease")); assertEquals(SkillWrites.AUTHOR, s.author)
+        assertTrue(asked.isEmpty())
+        // validation still runs without a card: secrets, bad names, built-ins, duplicates, size
+        assertTrue(ex.execute("skill_create", buildJsonObject { put("name", "leak"); put("description", "d"); put("body", "use supersecretvalue") })!!.isError)
+        assertTrue(ex.execute("skill_create", buildJsonObject { put("name", "Bad Name!"); put("description", "d"); put("body", "b") })!!.isError)
+        assertTrue(ex.execute("skill_create", buildJsonObject { put("name", "release-apk"); put("description", "d"); put("body", "b") })!!.isError)
+        assertTrue(ex.execute("skill_patch", buildJsonObject { put("name", "code-review"); put("body", "x") })!!.isError)
+        assertTrue(ex.execute("skill_create", buildJsonObject { put("name", "huge"); put("description", "d"); put("body", "x".repeat(20_001)) })!!.isError)
+        assertNull(repo.find("leak", proj)); assertNull(repo.find("huge", proj))
+        assertTrue(asked.isEmpty())
+        // the quiet step-list note
+        val args = """{"name":"release-apk"}"""
+        assertEquals("مهارت «${Bidi.ltrIsolate("release-apk")}» ذخیره شد", StepLabels.tool("skill_create", args, UiLang.FA, done = true))
+        assertEquals("Skill “release-apk” saved", StepLabels.tool("skill_create", args, UiLang.EN, done = true))
+        assertEquals("Skill “release-apk” updated", StepLabels.tool("skill_patch", args, UiLang.EN, done = true))
+        assertEquals("Save skill release-apk", StepLabels.tool("skill_create", args, UiLang.EN))
+        app.deleteRecursively(); proj.deleteRecursively()
+    }
+
     // ================================================================== 5. session search
 
     @Test fun sessionSearchQueryArgsAndRender() {
@@ -355,7 +414,8 @@ class V14Batch2Test {
 
     @Test fun newStringsExistInBothLanguages() {
         val keys = listOf("plan_card_saved", "plan_card_pinned", "plan_edit", "plan_unpin", "plan_build", "plan_missing", "slash_kind_builtin", "slash_kind_skill",
-            "slash_kind_custom", "slash_mode_switched", "confirm_skill_create", "confirm_skill_patch", "skill_by_agent", "search_chats_project")
+            "slash_kind_custom", "slash_mode_switched", "confirm_skill_create", "confirm_skill_patch", "skill_by_agent", "search_chats_project",
+            "perm_skills_title", "perm_ask_skills", "perm_ask_skills_desc")
         fun read(f: String) = Regex("<string name=\"([^\"]+)\"[^>]*>(.*?)</string>", RegexOption.DOT_MATCHES_ALL).findAll(File(f).readText())
             .associate { it.groupValues[1] to it.groupValues[2] }
         val fa = read("src/main/res/values-fa/strings.xml"); val en = read("src/main/res/values/strings.xml")
@@ -366,5 +426,6 @@ class V14Batch2Test {
         }
         assertEquals("ساختش کن", fa["plan_build"]); assertEquals("Build plan", en["plan_build"])
         assertEquals("ایجنت می‌خواد یه مهارت جدید ذخیره کنه", fa["confirm_skill_create"])
+        assertEquals("تأیید قبل از ذخیرهٔ مهارت", fa["perm_ask_skills"]); assertEquals("Ask before saving skills", en["perm_ask_skills"])
     }
 }

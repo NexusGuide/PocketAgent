@@ -768,4 +768,7 @@
     <string name="confirm_skill_patch">The agent wants to update a skill</string>
     <string name="skill_by_agent">by agent</string>
     <string name="search_chats_project">Search chats…</string>
+    <string name="perm_skills_title">Skills</string>
+    <string name="perm_ask_skills">Ask before saving skills</string>
+    <string name="perm_ask_skills_desc">Off: the agent saves the skills it writes or updates without asking; a short line appears in the run\'s steps and the skill is marked “by agent” in Skills, where you can edit or delete it. On: it asks every time, in every mode, even Full auto.</string>
 </resources>

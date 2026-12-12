@@ -36,9 +36,15 @@ object StepLabels {
     private fun one(s: String, max: Int = 48) = s.lineSequence().first().trim().let { if (it.length > max) it.take(max - 1) + "…" else it }
 
     /** One-line label of a finished/running tool step: "خواندن app.js · خطوط ۱۵۰–۲۰۰", "Run: node --check app.js"… */
-    fun tool(name: String?, argsJson: String?, lang: UiLang): String {
+    fun tool(name: String?, argsJson: String?, lang: UiLang, done: Boolean = false): String {
         val a = args(argsJson)
         val fa = lang == UiLang.FA
+        // v1.4 batch 2: a skill the agent saved (with or without a card) reads as a quiet note in the step list
+        if (done && (name == "skill_create" || name == "skill_patch")) {
+            val n = a.s("name") ?: ""
+            return if (name == "skill_create") (if (fa) "مهارت «${ltr(n, lang)}» ذخیره شد" else "Skill “$n” saved")
+                else (if (fa) "مهارت «${ltr(n, lang)}» به‌روز شد" else "Skill “$n” updated")
+        }
         fun p(k: String = "path") = a.s(k)?.let { ltr(shortPath(it), lang) }
         return when (name) {
             "read_file" -> {

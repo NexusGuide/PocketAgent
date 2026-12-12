@@ -155,7 +155,8 @@ fun ConfirmRequestCard(c: ConfirmRequest, modifier: Modifier = Modifier) {
                     if (k.toggle) TextButton(onClick = { app.agent.confirmAllowing(k, c.chatId, always = true, req = c) }, contentPadding = PaddingValues(horizontal = 6.dp)) {
                         Text(stringResource(R.string.perm_always_kind), fontSize = 12.sp)
                     }
-                    if (c.chatId != null) TextButton(onClick = { app.agent.confirmAllowing(k, c.chatId, always = false, req = c) }, contentPadding = PaddingValues(horizontal = 6.dp)) {
+                    // v1.4 batch 2: with «Ask before saving skills» on, skill writes ask every time → no «allow for this chat»
+                    if (c.chatId != null && !com.pocketagent.app.util.PermPolicy.isSkillWrite(c.title)) TextButton(onClick = { app.agent.confirmAllowing(k, c.chatId, always = false, req = c) }, contentPadding = PaddingValues(horizontal = 6.dp)) {
                         Text(stringResource(R.string.perm_allow_chat), fontSize = 12.sp)
                     }
                 }

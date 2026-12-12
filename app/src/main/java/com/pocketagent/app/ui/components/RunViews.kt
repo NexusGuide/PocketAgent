@@ -222,8 +222,8 @@ private fun StepItem(step: RunSummary.Step, byId: Map<Long, MessageEntity>, lang
 fun StepRow(step: RunSummary.ToolStep, m: MessageEntity?, lang: UiLang) {
     var open by remember(step.id) { mutableStateOf(false) }
     val msg = step.msg
-    val label = remember(msg.id, lang) {
-        msg.change?.let { StepLabels.change(it.kind, it.path, it.isNew, lang) } ?: StepLabels.tool(msg.toolName, msg.toolArgs, lang)
+    val label = remember(msg.id, lang, step.ok, step.running) {
+        msg.change?.let { StepLabels.change(it.kind, it.path, it.isNew, lang) } ?: StepLabels.tool(msg.toolName, msg.toolArgs, lang, done = step.ok && !step.running)
     }
     val cs = MaterialTheme.colorScheme
     val rot by animateFloatAsState(if (open) 90f else 0f, label = "chev")

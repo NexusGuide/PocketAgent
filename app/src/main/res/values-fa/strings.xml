@@ -768,4 +768,7 @@
     <string name="confirm_skill_patch">ایجنت می‌خواد یه مهارت رو به‌روز کنه</string>
     <string name="skill_by_agent">نوشتهٔ ایجنت</string>
     <string name="search_chats_project">جستجو در گفتگوها…</string>
+    <string name="perm_skills_title">مهارت‌ها</string>
+    <string name="perm_ask_skills">تأیید قبل از ذخیرهٔ مهارت</string>
+    <string name="perm_ask_skills_desc">خاموش: ایجنت مهارت‌هایی را که می‌نویسد یا به‌روز می‌کند بی‌پرسش ذخیره می‌کند؛ یک خط کوتاه در مراحل کار دیده می‌شود و مهارت در «مهارت‌ها» با برچسب «نوشتهٔ ایجنت» قابل ویرایش و حذف است. روشن: هر بار، در همهٔ حالت‌ها حتی «کامل خودکار»، اول می‌پرسد.</string>
 </resources>

@@ -564,6 +564,8 @@ class ExtraTools(
     private val secrets: () -> Map<String, String>,
     private val confirm: suspend (title: String, message: String) -> Boolean,
     private val autoApproveCommands: () -> Boolean = { false },
+    /** v1.4 batch 2: Settings → «Ask before saving skills» (app default off; true here so a bare ExtraTools asks). */
+    private val askBeforeSkills: () -> Boolean = { true },
     private val codebaseSearch: (suspend (String, Int) -> String)? = null,
     private val runCommand: (suspend (cmd: String, cwdRel: String, timeout: Int?, source: String, keepRunning: Boolean) -> String)? = null,
     private val diagnosticsCommand: () -> String? = { null },
@@ -629,12 +631,13 @@ class ExtraTools(
             else ToolOutcome("# Skill: ${s.name}\n${s.description}\n\n${s.body}")
         }
         "skill_create", "skill_patch" -> {
-            // v1.4 batch 2: agent-written skills, behind the approval card (SENSITIVE: asks unless Full auto / allowed for the chat)
+            // v1.4 batch 2: agent-written skills. Validation always runs; the card only with «Ask before saving skills» on
+            // (then in every mode, also Full auto); off = saved directly, the step list shows "skill saved".
             val existing = skills.list(root)
             val (plan, err) = if (name == SkillWrites.CREATE) SkillWrites.planCreate(a.toString(), existing, skills, root, secrets().values)
                 else SkillWrites.planPatch(a.toString(), existing, secrets().values)
             if (plan == null) return ToolOutcome("$name: $err", true)
-            if (!confirm(name, SkillWrites.approvalMessage(plan))) return ToolOutcome("The user declined saving the skill \"${plan.name}\". Do not retry unless they ask.", true)
+            if (askBeforeSkills() && !confirm(name, SkillWrites.approvalMessage(plan))) return ToolOutcome("The user declined saving the skill \"${plan.name}\". Do not retry unless they ask.", true)
             val f = SkillWrites.write(skills, plan)
             ToolOutcome(SkillWrites.result(plan, f))
         }

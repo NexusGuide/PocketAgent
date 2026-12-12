@@ -208,7 +208,7 @@ class AgentManager(
         val projectAllowed = if (project != null && project in settings.state.value.alwaysRunProjects && cmd != null || title == "install_package" && project in settings.state.value.alwaysRunProjects)
             setOf(com.pocketagent.app.util.PermKind.COMMAND, com.pocketagent.app.util.PermKind.INSTALL, com.pocketagent.app.util.PermKind.DELETE, com.pocketagent.app.util.PermKind.NETWORK) else emptySet()
         val asking = if (policyChecked) ks.maxByOrNull { it.ordinal }
-            else com.pocketagent.app.util.PermPolicy.askingKind(permMode(), permAuto(), ks, allowedIn(cid0) + projectAllowed)
+            else com.pocketagent.app.util.PermPolicy.askingKindFor(title, permMode(), permAuto(), ks, allowedIn(cid0) + projectAllowed, settings.state.value.askBeforeSkills)
         if (asking == null) return@withLock true
         val d = CompletableDeferred<Boolean>()
         val (why, _) = com.pocketagent.app.util.ConfirmParts.why(message)
@@ -561,6 +561,7 @@ class AgentManager(
             root = projects.dir(project), skills = skills, memory = memory,
             secrets = { secure.secrets.value },
             confirm = { t, m -> askConfirm(t, m, chatId, project) },
+            askBeforeSkills = { settings.state.value.askBeforeSkills },
             codebaseSearch = { q, k -> indexes.search(project, projects.dir(project), q, k) },
             runCommand = { cmd, cwd, timeout, source, keep ->
                 if (chatId != null) liveCommand.update { it + (chatId to LiveCmd(null, cmd)) }
