@@ -123,7 +123,7 @@ dependencies {
 
     implementation("org.eclipse.jgit:org.eclipse.jgit:5.13.3.202401111512-r")
     implementation("org.slf4j:slf4j-nop:1.7.36")
-    implementation("io.github.java-diff-utils:java-diff-utils:4.12")
+    implementation("io.github.java-diff-utils:java-diff-utils:4.18")
     // Code editor (v1.2): sora-editor + TextMate grammars (assets/textmate). 0.23.5 = last release built with Kotlin 1.9.
     implementation("io.github.Rosemoe.sora-editor:editor:0.23.5")
     implementation("io.github.Rosemoe.sora-editor:language-textmate:0.23.5")
