@@ -29,14 +29,14 @@ jobs:
         run: ./gradlew --no-daemon testReleaseUnitTest lintRelease assembleDebug assembleRelease
       - name: Upload test reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: reports
           path: |
             app/build/reports/
             app/build/test-results/
       - name: Upload debug APK
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: app-debug
           path: app/build/outputs/apk/debug/*.apk
