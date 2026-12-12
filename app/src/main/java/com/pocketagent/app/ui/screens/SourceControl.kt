@@ -185,6 +185,9 @@ fun SourceControlTab(nav: NavController, project: String) {
 
         if (gh != null) {
             HorizontalDivider()
+            // v1.4 batch 3: pull requests (list, checks, review comments, resolve with agent, merge)
+            SettingRow(stringResource(R.string.pull_requests), stringResource(R.string.pull_requests_sub),
+                painter = androidx.compose.ui.res.painterResource(R.drawable.ic_line_git_pr), onClick = { nav.navigate(Routes.prs(project)) })
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(stringResource(R.string.issues), style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
                 TextButton(onClick = {   // v1.3.5: public repos' issues load without sign-in
@@ -224,9 +227,8 @@ fun SourceControlTab(nav: NavController, project: String) {
     }
     if (prDialog && gh != null) {
         val head = branches?.current ?: "main"
-        PrDialog(gh, token!!, head, onSubmit = { title, body, base ->
-            run { GitService.push(dir, token, head) + "\n" + GitHubApi(token).createPr(gh.first, gh.second, title, body, head, base) }
-        }) { prDialog = false }
+        // v1.4 batch 3: draft by default, plain-language confirm, GitHub errors as one sentence
+        CreatePrDialog(gh, token!!, head, project, onDone = { url -> prDialog = false; output = context.getString(R.string.pr_created, url); version++ }) { prDialog = false }
     }
     openIssue?.let { iss ->
         AlertDialog(
@@ -348,26 +350,3 @@ private fun FileDiffDialog(dir: File, f: ChangedFile, staged: Boolean, onDismiss
     }
 }
 
-@Composable
-private fun PrDialog(gh: Pair<String, String>, token: String, head: String, onSubmit: (String, String, String) -> Unit, onDismiss: () -> Unit) {
-    var title by remember { mutableStateOf("") }
-    var body by remember { mutableStateOf("") }
-    var base by remember { mutableStateOf("") }
-    var confirmStep by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { base = try { GitHubApi(token).defaultBranch(gh.first, gh.second) } catch (e: Exception) { "main" } }
-    if (!confirmStep) AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.create_pr)) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(stringResource(R.string.pr_head, head), style = MaterialTheme.typography.labelMedium)
-                OutlinedTextField(base, { base = it }, label = { Text(stringResource(R.string.pr_base)) }, singleLine = true)
-                OutlinedTextField(title, { title = it }, label = { Text(stringResource(R.string.pr_title)) }, singleLine = true)
-                OutlinedTextField(body, { body = it }, label = { Text(stringResource(R.string.pr_body)) }, minLines = 3)
-            }
-        },
-        confirmButton = { TextButton(enabled = title.isNotBlank() && base.isNotBlank(), onClick = { confirmStep = true }) { Text(stringResource(R.string.next)) } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } }
-    ) else ConfirmDialog(stringResource(R.string.create_pr), stringResource(R.string.pr_confirm, head, base, "${gh.first}/${gh.second}"), stringResource(R.string.confirm_yes),
-        onConfirm = { onSubmit(title, body, base); onDismiss() }, onDismiss = onDismiss)
-}

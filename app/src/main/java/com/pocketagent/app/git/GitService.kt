@@ -124,6 +124,56 @@ object GitService {
         }
     }
 
+    /**
+     * v1.4 batch 3 (Agent Review): the whole uncommitted state against HEAD — staged, unstaged and new (not ignored) files —
+     * as one unified diff. Files [skip] matches (secret-looking files) are left out. An unborn HEAD compares with nothing.
+     */
+    suspend fun workingDiff(dir: File, skip: (String) -> Boolean = { com.pocketagent.app.util.SecretFiles.isSecret(it) }): String = withContext(Dispatchers.IO) {
+        Git.open(dir).use { g ->
+            val repo = g.repository
+            val out = ByteArrayOutputStream()
+            repo.newObjectReader().use { reader ->
+                val headTree = repo.resolve("HEAD^{tree}")
+                val oldIt = if (headTree != null) org.eclipse.jgit.treewalk.CanonicalTreeParser().apply { reset(reader, headTree) }
+                    else org.eclipse.jgit.treewalk.EmptyTreeIterator()
+                val newIt = org.eclipse.jgit.treewalk.FileTreeIterator(repo)
+                org.eclipse.jgit.diff.DiffFormatter(out).use { df ->
+                    df.setRepository(repo)
+                    df.pathFilter = org.eclipse.jgit.treewalk.filter.NotIgnoredFilter(1)
+                    val entries = df.scan(oldIt, newIt).filter { e ->
+                        val p = if (e.changeType == org.eclipse.jgit.diff.DiffEntry.ChangeType.DELETE) e.oldPath else e.newPath
+                        !skip(p)
+                    }
+                    df.format(entries)
+                }
+            }
+            out.toString(Charsets.UTF_8.name())
+        }
+    }
+
+    /**
+     * v1.4 batch 3 (PR comments): the commits of [to] that [from] does not have, and the tree diff from → to (`git diff from to`),
+     * e.g. the local PR branch against its remote-tracking branch before pushing. Unknown refs → empty.
+     */
+    data class RangeDiff(val commits: List<String>, val diff: String)
+
+    suspend fun rangeDiff(dir: File, from: String, to: String = "HEAD"): RangeDiff = withContext(Dispatchers.IO) {
+        Git.open(dir).use { g ->
+            val repo = g.repository
+            val toId = repo.resolve(to) ?: return@use RangeDiff(emptyList(), "")
+            val fromId = repo.resolve(from) ?: return@use RangeDiff(emptyList(), "")
+            val commits = org.eclipse.jgit.revwalk.RevWalk(repo).use { rw ->
+                rw.markStart(rw.parseCommit(toId)); rw.markUninteresting(rw.parseCommit(fromId))
+                rw.map { it.abbreviate(7).name() + " " + it.shortMessage }
+            }
+            val out = ByteArrayOutputStream()
+            org.eclipse.jgit.revwalk.RevWalk(repo).use { rw ->
+                org.eclipse.jgit.diff.DiffFormatter(out).use { df -> df.setRepository(repo); df.format(rw.parseCommit(fromId).tree, rw.parseCommit(toId).tree) }
+            }
+            RangeDiff(commits, out.toString(Charsets.UTF_8.name()))
+        }
+    }
+
     suspend fun diff(dir: File, staged: Boolean = false, path: String? = null): String = withContext(Dispatchers.IO) {
         Git.open(dir).use { g ->
             val out = ByteArrayOutputStream()

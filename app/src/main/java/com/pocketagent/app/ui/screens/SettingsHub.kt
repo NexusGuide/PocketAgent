@@ -54,6 +54,7 @@ fun SettingsHubScreen(nav: NavController) {
     val s by app.settings.state.collectAsStateWithLifecycle()
     val providers by app.secure.providers.collectAsStateWithLifecycle()
     val gh by app.secure.githubToken.collectAsStateWithLifecycle()
+    val schedules by app.agent.schedules.tasks.collectAsStateWithLifecycle()
     val mcp by app.secure.mcpServers.collectAsStateWithLifecycle()
     var query by remember { mutableStateOf("") }
     var langDialog by remember { mutableStateOf(false) }
@@ -98,6 +99,7 @@ fun SettingsHubScreen(nav: NavController) {
             HubRow("execution", stringResource(R.string.execution), when (engine) { com.pocketagent.app.exec.EngineKind.TERMUX -> "Termux"; com.pocketagent.app.exec.EngineKind.BUILTIN -> stringResource(R.string.engine_builtin); null -> stringResource(R.string.not_set_up) },
                 R.drawable.ic_line_terminal, green) { nav.navigate("execution") },
             HubRow("background", stringResource(R.string.background_work), null, R.drawable.ic_line_zap, amber) { nav.navigate("background") },
+            HubRow("schedules", stringResource(R.string.scheduled_tasks), schedules.count { it.enabled }.takeIf { it > 0 }?.toString(), R.drawable.ic_line_clock, blue) { nav.navigate("schedules") },
         )),
         HubSection(stringResource(R.string.sec_about), listOf(
             HubRow("about", stringResource(R.string.about), "v" + BuildConfig.VERSION_NAME, R.drawable.ic_line_info, cs.onSurfaceVariant) { about = true },

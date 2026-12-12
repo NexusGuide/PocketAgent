@@ -69,6 +69,8 @@ class PocketAgentApp : Application() {
             override fun onActivityDestroyed(a: Activity) {}
         })
         agent.pump() // resume queued background tasks; mark interrupted ones
+        // v1.4 batch 3: scheduled tasks keep their WorkManager requests (REPLACE with the same next run time)
+        runCatching { agent.resyncSchedules() }
     }
 
     /** Saves uncaught exceptions to filesDir/crash/crash-*.txt (shown on the next launch and in Settings → About), then lets the app die. */

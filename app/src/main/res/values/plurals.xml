@@ -8,4 +8,12 @@
         <item quantity="one">%1$d command running</item>
         <item quantity="other">%1$d commands running</item>
     </plurals>
+    <plurals name="review_dismissed_n">
+        <item quantity="one">%1$d dismissed</item>
+        <item quantity="other">%1$d dismissed</item>
+    </plurals>
+    <plurals name="pr_push_summary">
+        <item quantity="one">%1$d new commit · %2$d file(s) changed</item>
+        <item quantity="other">%1$d new commits · %2$d file(s) changed</item>
+    </plurals>
 </resources>

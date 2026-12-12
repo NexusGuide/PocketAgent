@@ -60,7 +60,51 @@ class GitHubApi(private val token: String?, private val base: String = "https://
         AppJson.parseToJsonElement(Http.readLimited(r, MAX_JSON).first)
     }
 
+    /** v1.4 batch 3: PUT (merge). Never falls back to anonymous. */
+    private suspend fun put(path: String, body: JsonObject): JsonElement = Http.execute(
+        req(path).put(body.toString().toRequestBody("application/json".toMediaType())).build()
+    ) { r ->
+        if (r.code == 401) tokenRejected = true
+        if (!r.isSuccessful) throw GhHttpException(r.code, "GitHub " + Http.errorText(r))
+        AppJson.parseToJsonElement(Http.readLimited(r, MAX_JSON).first)
+    }
+
     private fun JsonObject.s(k: String) = (this[k] as? JsonPrimitive)?.contentOrNull
+
+    // ------------------------------------------------------------ v1.4 batch 3: pull requests
+
+    suspend fun pulls(owner: String, repo: String, state: String = "open"): List<GhPull> =
+        GhParse.pulls(get(repoPath(owner, repo) + "/pulls?state=${enc(state)}&per_page=50&sort=updated&direction=desc"))
+
+    suspend fun pull(owner: String, repo: String, number: Int): GhPull = GhParse.pull(get(repoPath(owner, repo) + "/pulls/$number"))
+
+    /** Check runs of [sha] plus legacy commit statuses (both may be empty). */
+    suspend fun checks(owner: String, repo: String, sha: String): List<GhCheck> {
+        if (sha.isBlank()) return emptyList()
+        val runs = GhParse.checkRuns(get(repoPath(owner, repo) + "/commits/${enc(sha)}/check-runs?per_page=100"))
+        val st = runCatching { GhParse.statuses(get(repoPath(owner, repo) + "/commits/${enc(sha)}/status")) }.getOrDefault(emptyList())
+        return runs + st.filter { s -> runs.none { it.name == s.name } }
+    }
+
+    suspend fun pullReviewComments(owner: String, repo: String, number: Int): List<GhComment> =
+        GhParse.reviewComments(get(repoPath(owner, repo) + "/pulls/$number/comments?per_page=100"))
+
+    /** General comments and review bodies, oldest first. */
+    suspend fun pullConversation(owner: String, repo: String, number: Int): List<GhComment> = GhParse.conversation(
+        GhParse.issueComments(get(repoPath(owner, repo) + "/issues/$number/comments?per_page=100")),
+        GhParse.reviews(get(repoPath(owner, repo) + "/pulls/$number/reviews?per_page=100")))
+
+    /** PUT /pulls/{n}/merge. [sha] = the head the user saw (GitHub answers 409 when it moved). Returns (merged, message). */
+    suspend fun merge(owner: String, repo: String, number: Int, method: MergeMethod, sha: String? = null): Pair<Boolean, String> =
+        GhParse.mergeResult(put(repoPath(owner, repo) + "/pulls/$number/merge", buildJsonObject {
+            put("merge_method", method.key); if (!sha.isNullOrBlank()) put("sha", sha)
+        }))
+
+    /** v1.4 batch 3: like [createPr] but returns the parsed pull request; [draft] by default. */
+    suspend fun openPull(owner: String, repo: String, title: String, body: String, head: String, base: String, draft: Boolean = true): GhPull =
+        GhParse.pull(post(repoPath(owner, repo) + "/pulls", buildJsonObject {
+            put("title", title); put("body", body); put("head", head); put("base", base); put("draft", draft)
+        }))
 
     suspend fun user(): Pair<String, String?> = userInfo().let { it.login to it.name }
 

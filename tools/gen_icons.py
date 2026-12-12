@@ -49,6 +49,8 @@ ICONS = {
  "ic_line_file_archive": ["M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z", "M14 2v4a2 2 0 0 0 2 2h4", "M10 6h1", "M10 10h1", "M10 14h1", "M9 18h3"],
  "ic_line_file_media": ["M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z", "M14 2v4a2 2 0 0 0 2 2h4", "M10 11v6l5-3z"],
  "ic_line_stop": ["M7 5h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z"],
+ "ic_line_git_pr": ["M21 18a3 3 0 1 1-6 0 3 3 0 1 1 6 0z", "M9 6a3 3 0 1 1-6 0 3 3 0 1 1 6 0z", "M13 6h3a2 2 0 0 1 2 2v7", "M6 9v12"],
+ "ic_line_clock": ["M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0z", "M12 6v6l4 2"],
 }
 # icons whose geometry is directional and should mirror in RTL
 MIRROR = {"ic_line_folder_move", "ic_line_regenerate"}

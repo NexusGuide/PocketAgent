@@ -108,13 +108,27 @@ object ToolSpecs {
         ToolSpec("skill_patch", "Improve an existing app or project skill (built-in skills cannot be changed): replace an exact snippet of its body (old_string → new_string, read it with load_skill first), or give the full new body, and/or a new description. The user is asked to approve it.",
             schema(listOf("name")) { str("name", "Skill name"); str("old_string", "Exact text in the skill body to replace (unique)"); str("new_string", "Replacement text"); str("body", "Full new body instead of old_string/new_string"); str("description", "New one-line description") }),
         ToolSpec("spawn_subagent", "Delegate a self-contained sub-task to a sub-agent with its own fresh context on the same project. It works independently and returns a summary. Several calls in one turn run in parallel (max 3 at once). When splitting work, each call must cover a DIFFERENT part: start `task` with that part (e.g. \"UI + build: …\") and give it its own `title`. Give complete instructions; the sub-agent cannot see this conversation.",
-            schema(listOf("task")) { str("task", "Complete, self-contained task description for THIS part only, starting with the part's name"); str("title", "Short title of this part shown to the user (2-5 words, in the user's language), e.g. \"UI + build\""); str("mode", "ask | plan | agent (default: same as yours; never more permissive)") }),
+            schema(listOf("task")) { str("task", "Complete, self-contained task description for THIS part only, starting with the part's name"); str("title", "Short title of this part shown to the user (2-5 words, in the user's language), e.g. \"UI + build\""); str("mode", "ask | plan | agent (default: same as yours; never more permissive)"); str("agent", "Optional: name of a custom sub-agent of this project (listed in the system prompt) whose instructions, model and tool limits to use") }),
+        ToolSpec("schedule_task", "Schedule a prompt to run later in the background in this project (once, daily, every N hours or weekly); each run is a background task that notifies the user when done. The user must approve it on a card. Use it only when the user asks for something to happen later or regularly.",
+            schema(listOf("prompt", "schedule")) { str("prompt", "The complete instruction the background agent gets at each run (it cannot see this chat), in the user's language"); str("schedule", "once | daily | every_hours | weekly"); str("time", "HH:MM, 24h, in the user's local time (once, daily, weekly)"); str("date", "YYYY-MM-DD for once (default: the next time that HH:MM comes)"); int("every_hours", "For every_hours: 1-168"); str("weekday", "For weekly: mon | tue | wed | thu | fri | sat | sun"); str("mode", "agent (default) | plan | ask"); bool("wifi_only", "Run only on Wi-Fi"); bool("charging_only", "Run only while charging") }),
     )
+
+    /** v1.4 batch 3: the review pass's own tool (only offered during /review runs). */
+    val review: ToolSpec = ToolSpec(Review.TOOL, "Report ONE problem found in the code review (call once per problem). The app shows it to the user as a card with Fix / Dismiss.",
+        schema(listOf("file", "start_line", "severity", "title", "explanation")) {
+            str("file", "Path relative to the project root"); int("start_line", "First line of the problem (1-based, new version of the file)"); int("end_line", "Last line (default start_line)")
+            putJsonObject("severity") { put("type", "string"); putJsonArray("enum") { add("high"); add("medium"); add("low") }; put("description", "high = bug/crash/data loss/security; medium = edge cases, leaks, error handling; low = minor") }
+            str("title", "One short line, in the user's language"); str("explanation", "What is wrong, when it breaks and why it matters (user's language)"); str("suggested_fix", "Concrete fix: code or steps")
+        })
+
+    /** Tools of a review run: read-only project / web / GitHub reading + report_finding. */
+    fun forReview(): List<ToolSpec> = all.filter { it.name in CustomAgents.READONLY_TOOLS } + review
+    fun allowedInReview(name: String) = name in CustomAgents.READONLY_TOOLS || name == Review.TOOL
 
     /** v1.4: tools that only talk to the user / the chat's state; Plan and Agent modes (never Ask, never sub-agents). */
     val INTERACTIVE = setOf("todo_write", "ask_user")
     /** Tools sub-agents never get (they have no chat of their own to show cards in). */
-    val NOT_FOR_SUBAGENTS = setOf("spawn_subagent", "request_connection", "skill_create", "skill_patch") + INTERACTIVE
+    val NOT_FOR_SUBAGENTS = setOf("spawn_subagent", "request_connection", "skill_create", "skill_patch", "schedule_task") + INTERACTIVE
 
     val interactive: List<ToolSpec> = listOf(
         ToolSpec("todo_write", "Create or update your to-do list for this task (shown to the user as a compact progress card). Each call REPLACES the whole list: always send every item with its current status. Use it for multi-step work (3+ steps): add the steps at the start, keep exactly one item in_progress, mark an item done as soon as it is finished, add items you discover. Skip it for trivial one-step requests. Item text: short, in the user's language.",

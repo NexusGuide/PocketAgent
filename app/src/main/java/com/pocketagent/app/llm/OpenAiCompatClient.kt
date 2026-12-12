@@ -113,7 +113,7 @@ class OpenAiCompatClient(private val p: ProviderConfig) : LlmClient {
             Http.readSse(resp) { _, data ->
                 if (data == "[DONE]") return@readSse
                 val obj = try { AppJson.parseToJsonElement(data).jsonObject } catch (e: Exception) { return@readSse }
-                obj["error"]?.let { throw LlmException(it.toString().take(1000)) }
+                obj["error"]?.let { throw LlmErrors.fromStreamError(it) }
                 (obj["usage"] as? JsonObject)?.let { u -> LlmUsage.read(u)?.let { (i, o, r) -> inTok = i; outTok = o; reasonTok = r } }
                 val choices = obj["choices"] as? JsonArray ?: return@readSse
                 for (ch in choices) {

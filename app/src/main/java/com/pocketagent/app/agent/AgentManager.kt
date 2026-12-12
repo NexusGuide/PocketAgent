@@ -78,6 +78,12 @@ class AgentManager(
     val todos: TodoStore = TodoStore(File(context.filesDir, "todos")),
     /** v1.4 batch 2: each chat's plan file (.pocketagent/plans/…) and whether it is pinned into the Agent context */
     val plans: PlanStore = PlanStore(File(context.filesDir, "plans")),
+    /** v1.4 batch 3: /review sessions and their findings per chat */
+    val reviews: ReviewStore = ReviewStore(File(context.filesDir, "reviews")),
+    /** v1.4 batch 3: scheduled tasks (WorkManager → background queue) */
+    val schedules: ScheduleStore = ScheduleStore(File(context.filesDir, "schedules.json")),
+    /** v1.4 batch 3: chats that address a PR's review comments (the agent may not push there; the user pushes from a card) */
+    val prResolves: com.pocketagent.app.git.PrResolveStore = com.pocketagent.app.git.PrResolveStore(File(context.filesDir, "pr_resolve.json")),
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + com.pocketagent.app.util.AppErrors.handler)
     private val jobs = java.util.concurrent.ConcurrentHashMap<Long, Job>()
@@ -342,6 +348,169 @@ class AgentManager(
         if (!isRunning(m.chatId) && dao.messages(m.chatId).lastOrNull()?.id == m.id) start(m.chatId) { runMain(m.chatId) }
         return true
     }
+
+    /** v1.4 batch 3: whether a (background) chat is still waiting in the queue or running. */
+    suspend fun isQueuedOrRunning(chatId: Long): Boolean = isRunning(chatId) || dao.chat(chatId)?.taskState == "queued"
+
+    // ------------------------------------------------------------------ v1.4 batch 3: review, PR comments, schedules
+
+    /** The diff a review looks at, or null when the project is not a git repository. */
+    suspend fun reviewInput(root: File, scope: Review.Scope): Review.Input? = withContext(Dispatchers.IO) {
+        if (!GitService.isRepo(root)) return@withContext null
+        when (scope) {
+            Review.Scope.WORKING -> GitService.workingDiff(root).let { d -> Review.Input(scope, d, files = Review.filesIn(d)) }
+            Review.Scope.BRANCH -> GitService.branchDiff(root).let { b ->
+                val d = if (b.base == null) "" else b.diff
+                Review.Input(scope, d, b.base, b.branch, b.commits, Review.filesIn(d))
+            }
+        }
+    }
+
+    private suspend fun lastUserFa(chatId: Long, extra: String? = null): Boolean =
+        com.pocketagent.app.util.Bidi.hasRtl(extra ?: "") || com.pocketagent.app.util.Bidi.hasRtl(dao.messages(chatId).lastOrNull { it.role == "user" }?.content ?: "")
+
+    /**
+     * v1.4 batch 3: `/review` — a dedicated read-only pass over [scope]'s diff; findings come back through report_finding
+     * and are shown as cards. [display] is what the chat shows (the command as typed).
+     */
+    fun startReview(chatId: Long, scope: Review.Scope, extra: String?, display: String) {
+        if (isRunning(chatId)) return
+        start(chatId) {
+            val chat = dao.chat(chatId) ?: return@start
+            if (isGeneral(chat.projectName)) return@start
+            status.update { it + (chatId to "context") }
+            val root = projects.dir(chat.projectName)
+            val fa = lastUserFa(chatId, display)
+            val input = reviewInput(root, scope)
+            if (input == null || input.empty) {
+                dao.insertMessage(MessageEntity(chatId = chatId, role = "user", content = display))
+                dao.insertMessage(MessageEntity(chatId = chatId, role = "assistant", content = Review.nothingText(scope, input, fa)))
+                return@start
+            }
+            reviews.start(chatId, input)
+            val guide = withContext(Dispatchers.IO) { Review.guidelines(root) }
+            dao.insertMessage(MessageEntity(chatId = chatId, role = "user", content = display, extraContext = Review.prompt(input, guide, extra)))
+            dao.chat(chatId)?.let { c -> if (c.title.isBlank() || c.title == NEW_CHAT) dao.updateChat(c.copy(title = display.take(48), updatedAt = System.currentTimeMillis())) }
+            runMain(chatId)
+        }
+    }
+
+    /** Runs the active review session of [chatId] (Ask-mode tools + report_finding) and adds the findings card. */
+    private suspend fun runReview(io: ChatIo, chatId: Long, session: Review.Session, firstStep: Int = 1) {
+        try { loop(io, chatId, null, AgentMode.ASK, firstStep) }
+        finally {
+            withContext(NonCancellable) {
+                reviews.finish(chatId, session.id)
+                dao.insertMessage(MessageEntity(chatId = chatId, role = "system", content = Review.note(session.id)))
+            }
+        }
+    }
+
+    /** «درستش کن / Fix» on a finding: an Agent step scoped to it (the chat switches to Agent mode). */
+    fun fixFinding(chatId: Long, sessionId: String, findingId: String): Boolean {
+        if (isRunning(chatId)) return false
+        val f = reviews.get(chatId, sessionId)?.findings?.firstOrNull { it.id == findingId } ?: return false
+        scope.launch {
+            reviews.completeFixing(chatId, ok = false)
+            reviews.setStatus(chatId, sessionId, findingId, Review.Status.FIXING)
+            dao.chat(chatId)?.let { c -> if (c.mode != AgentMode.AGENT.key) dao.updateChat(c.copy(mode = AgentMode.AGENT.key)) }
+            val (display, ctx) = Review.fixRequest(f, lastUserFa(chatId))
+            send(chatId, display, context = ctx)
+        }
+        return true
+    }
+
+    /** «رد کن / Dismiss» (or [restore] it). */
+    fun dismissFinding(chatId: Long, sessionId: String, findingId: String, restore: Boolean = false) =
+        reviews.setStatus(chatId, sessionId, findingId, if (restore) Review.Status.OPEN else Review.Status.DISMISSED)
+
+    /** Thrown by [resolvePrComments] with a [reason]: fork | dirty | no_branch | checkout. */
+    class PrBranchException(val reason: String, message: String) : Exception(message)
+
+    /**
+     * v1.4 batch 3: «حل کامنت‌ها با ایجنت» — checks out the PR's branch (fetch + tracking branch), opens an Agent chat that
+     * addresses the review comments and commits (no push in that chat); the run ends with the diff + push card.
+     */
+    suspend fun resolvePrComments(project: String, owner: String, repo: String, pr: com.pocketagent.app.git.GhPull,
+                                  inline: List<com.pocketagent.app.git.GhComment>, conversation: List<com.pocketagent.app.git.GhComment>, fa: Boolean): Long {
+        if (!pr.sameRepo) throw PrBranchException("fork", "The PR comes from a fork")
+        val root = projects.dir(project)
+        if (!GitService.validBranch(pr.head)) throw PrBranchException("no_branch", "invalid branch ${pr.head}")
+        if (GitService.changedFiles(root).isNotEmpty()) throw PrBranchException("dirty", "uncommitted changes")
+        val token = githubAccountFor(project)?.token
+        try {
+            GitService.fetch(root, token)
+            val cur = GitService.currentBranch(root)
+            if (cur != pr.head) GitService.switchBranch(root, if (pr.head in GitService.branchInfo(root).local) pr.head else "origin/${pr.head}")
+            runCatching { GitService.pull(root, token) }
+        } catch (e: CancellationException) { throw e } catch (e: Exception) { throw PrBranchException("checkout", e.message ?: e.javaClass.simpleName) }
+        val p = secure.providers.value.firstOrNull()
+        val id = dao.insertChat(ChatEntity(projectName = project, title = "🔀 PR #${pr.number} · " + pr.title.take(36), providerId = p?.id, model = p?.model,
+            mode = AgentMode.AGENT.key, effort = settings.lastEffort.key))
+        prResolves.put(com.pocketagent.app.git.PrResolveStore.Entry(id, owner, repo, pr.number, pr.head))
+        send(id, if (fa) "کامنت‌های PR #${pr.number} را حل کن" else "Address the review comments of PR #${pr.number}",
+            context = com.pocketagent.app.git.PrComments.prompt(pr, inline, conversation))
+        return id
+    }
+
+    /** What pushing the PR branch would send: commits + diff against origin/<branch>, and how many files are still uncommitted. */
+    suspend fun prPushPreview(chatId: Long): Triple<GitService.RangeDiff, Int, String>? {
+        val e = prResolves.get(chatId) ?: return null
+        val chat = dao.chat(chatId) ?: return null
+        val root = projects.dir(chat.projectName)
+        val cur = GitService.currentBranch(root)
+        val rd = GitService.rangeDiff(root, "refs/remotes/origin/${e.branch}", "refs/heads/${e.branch}")
+        return Triple(rd, GitService.changedFiles(root).size, cur)
+    }
+
+    /** The user approved the diff: pushes the PR branch with the project's GitHub account. */
+    suspend fun pushPrBranch(chatId: Long): String {
+        val e = prResolves.get(chatId) ?: error("not a PR chat")
+        val chat = dao.chat(chatId) ?: error("chat not found")
+        val acc = githubAccountFor(chat.projectName) ?: throw com.pocketagent.app.git.GhHttpException(401, "not signed in")
+        val out = GitService.push(projects.dir(chat.projectName), acc.token, e.branch)
+        if (Regex("REJECTED|rejected", RegexOption.IGNORE_CASE).containsMatchIn(out)) throw IllegalStateException(out)
+        prResolves.markPushed(chatId)
+        dao.insertMessage(MessageEntity(chatId = chatId, role = "system", content = "✓ pushed ${e.branch} → PR #${e.number}"))
+        return out
+    }
+
+    /** Saves a scheduled task and (re)schedules its WorkManager request. */
+    fun saveSchedule(t: ScheduledTask, now: Long = System.currentTimeMillis()): ScheduledTask {
+        val n = t.copy(nextRunAt = Schedules.next(t, now) ?: 0)
+        schedules.put(n)
+        runCatching { com.pocketagent.app.service.ScheduleWork.sync(context, n, now) }.onFailure { com.pocketagent.app.util.AppErrors.log("schedule ${t.id}", it) }
+        return n
+    }
+
+    fun setScheduleEnabled(id: String, on: Boolean) {
+        val t = schedules.get(id) ?: return
+        val now = System.currentTimeMillis()
+        // resuming an "every N hours" task counts from now; a past one-off stays off
+        saveSchedule(t.copy(enabled = on, anchorMillis = if (on && t.kind == Schedules.HOURS) now else t.anchorMillis), now)
+    }
+
+    fun deleteSchedule(id: String) {
+        schedules.remove(id)
+        runCatching { com.pocketagent.app.service.ScheduleWork.cancel(context, id) }
+    }
+
+    /** «اجرا الان / Run now»: queues the prompt now (the regular schedule is unchanged). */
+    suspend fun runScheduleNow(id: String): Long? {
+        val t = schedules.get(id) ?: return null
+        val now = System.currentTimeMillis()
+        return try {
+            val cid = enqueueBackground(t.project, t.prompt, t.mode, scheduleId = t.id)
+            schedules.update(id) { Schedules.withLog(it, ScheduleLog(now, true, "manual", cid)).copy(lastRunAt = now, lastChatId = cid) }
+            cid
+        } catch (e: CancellationException) { throw e } catch (e: Exception) {
+            schedules.update(id) { Schedules.withLog(it, ScheduleLog(now, false, (e.message ?: "error").take(300))) }
+            null
+        }
+    }
+
+    /** After an app update / restore: makes sure every enabled task has its WorkManager request. */
+    fun resyncSchedules() { schedules.all().filter { it.enabled }.forEach { runCatching { com.pocketagent.app.service.ScheduleWork.sync(context, it) } } }
 
     /** Continues a run that stopped at the step limit (same task, same history). */
     fun continueRun(chatId: Long) {
@@ -746,6 +915,7 @@ class AgentManager(
         if (isRunning(chatId)) return
         start(chatId) {
             val chat0 = dao.chat(chatId) ?: return@start
+            reviews.finishAll(chatId)   // v1.4 batch 3: a normal message is never part of a review run
             settings.lastEffort = com.pocketagent.app.llm.Effort.of(chat0.effort)   // v1.3: new chats start at the last-used effort
             status.update { it + (chatId to "context") }
             val general = isGeneral(chat0.projectName)
@@ -805,9 +975,9 @@ class AgentManager(
     private val checkpointWarned = java.util.concurrent.ConcurrentHashMap.newKeySet<Long>()
 
     /** Queues a task that runs in the background (foreground service) and notifies when done. */
-    suspend fun enqueueBackground(project: String, prompt: String, mode: String = "agent"): Long {
+    suspend fun enqueueBackground(project: String, prompt: String, mode: String = "agent", scheduleId: String? = null): Long {
         val p = secure.providers.value.firstOrNull()
-        val id = dao.insertChat(ChatEntity(projectName = project, title = "⏱ " + prompt.lineSequence().first().take(46), providerId = p?.id, model = p?.model,
+        val id = dao.insertChat(ChatEntity(projectName = project, title = (if (scheduleId != null) "🗓 " else "⏱ ") + prompt.lineSequence().first().take(46), providerId = p?.id, model = p?.model,
             mode = mode, background = true, taskState = "queued", effort = settings.lastEffort.key))
         val extra = resolveMentions(project, prompt).ifBlank { null }
         dao.insertMessage(MessageEntity(chatId = id, role = "user", content = prompt, extraContext = extra))
@@ -1109,7 +1279,8 @@ class AgentManager(
         settings.state.value.globalRules.takeIf { it.isNotBlank() }?.let { appendLine(); appendLine("# User rules"); appendLine(it) }
     }
 
-    private fun systemPrompt(chat: ChatEntity, mode: AgentMode, isSub: Boolean, history: List<LlmMessage>, mcpCount: Int, gh: com.pocketagent.app.git.GitHubAccount? = secure.defaultAccount()): String {
+    private fun systemPrompt(chat: ChatEntity, mode: AgentMode, isSub: Boolean, history: List<LlmMessage>, mcpCount: Int, gh: com.pocketagent.app.git.GitHubAccount? = secure.defaultAccount(),
+                             custom: CustomAgent? = null): String {
         val root = projects.dir(chat.projectName)
         val top = root.listFiles()?.sortedBy { it.name }?.take(60)?.joinToString(", ") { if (it.isDirectory) it.name + "/" else it.name } ?: ""
         val modeText = when (mode) {
@@ -1149,6 +1320,10 @@ class AgentManager(
             appendLine("Earlier sessions: session_search finds what was said or decided in the user's past chats (instead of asking again)." +
                 if (mode == AgentMode.AGENT && !isSub) " When you finish a non-trivial procedure that will be needed again (build/release recipe, project workflow), offer to keep it by calling skill_create (the user approves it); improve an existing one with skill_patch." else "")
             if (!isSub && mode != AgentMode.ASK) appendLine("For large tasks you can delegate independent parts with spawn_subagent (they run in parallel). Give each call a DIFFERENT part (start its task with the part, e.g. \"UI + build: …\") and a short title in the user's language; never send the same task twice.")
+            if (!isSub && mode == AgentMode.AGENT) appendLine("When the user asks for something to happen later or regularly (\"every morning…\", \"tomorrow at 9…\"), use schedule_task with a complete, self-contained prompt; the user approves it on a card.")
+            // v1.4 batch 3: the project's custom sub-agents, and a sub-agent's own instructions
+            if (!isSub && mode != AgentMode.ASK) CustomAgents.systemSection(CustomAgents.load(root)).takeIf { it.isNotEmpty() }?.let { appendLine(); appendLine(it) }
+            if (isSub && custom != null) { appendLine(); appendLine(CustomAgents.subPrompt(custom)) }
             if (sk.isNotEmpty()) {
                 appendLine(); appendLine("# Skills (call load_skill(name) and follow it when a task matches):")
                 sk.filter { it.source != "project" }.forEach { appendLine("- ${it.name}: ${it.description}") }
@@ -1233,7 +1408,9 @@ class AgentManager(
         override fun endStream() { streaming.update { it - chatId } }
     }
 
-    private inner class SubIo(val parent: ChatIo, val subId: String, task: String, val modeKey: String) : LoopIo {
+    private inner class SubIo(val parent: ChatIo, val subId: String, task: String, val modeKey: String,
+                              /** v1.4 batch 3: the project's custom agent this sub-agent runs as, and its own model */
+                              val custom: CustomAgent? = null, val llm: Pair<LlmClient, String>? = null) : LoopIo {
         val msgs = mutableListOf(LlmMessage("user", task))
         var steps = 0
         private fun upd(f: (SubProgress) -> SubProgress) = subagents.update { m ->
@@ -1276,9 +1453,30 @@ class AgentManager(
             finishInterruptedCalls(io, chat, mode)
         }
         val first = if (resumeStep != null) TaskResume.nextStep(resumeStep, com.pocketagent.app.llm.Effort.stepBudget(settings.state.value.maxSteps, com.pocketagent.app.llm.Effort.of(chat.effort), false)) else 1
+        // v1.4 batch 3: a /review run (read-only + report_finding), then the findings card
+        reviews.active(chatId)?.let { session -> runReview(io, chatId, session, first); return }
+        val wasFix = reviews.hasFixing(chatId)
+        val runStart = dao.messages(chatId).lastOrNull { it.role == "user" }?.id ?: 0L
         loop(io, chatId, null, mode, first)
+        if (wasFix) reviews.completeFixing(chatId, ok = true)
+        prResolves.get(chatId)?.takeIf { !it.pushed }?.let { e ->
+            dao.insertMessage(MessageEntity(chatId = chatId, role = "system", content = com.pocketagent.app.git.PrComments.note(
+                com.pocketagent.app.git.PrComments.Target(e.owner, e.repo, e.number, e.branch))))
+        }
         if (mode == AgentMode.PLAN && !isGeneral(chat.projectName)) try { savePlan(chatId) } catch (e: CancellationException) { throw e } catch (e: Exception) {
             com.pocketagent.app.util.AppErrors.log("save plan", e)
+        }
+        // v1.4 batch 3: optional automatic review after an Agent task that changed files
+        val general = isGeneral(chat.projectName)
+        val changed = dao.messages(chatId).count { it.id > runStart && it.changeStatus == "accepted" }
+        if (Review.shouldAutoReview(settings.state.value.autoReview, mode, general, false, wasFix, changed, !general && GitService.isRepo(projects.dir(chat.projectName)))) {
+            val input = try { reviewInput(projects.dir(chat.projectName), Review.Scope.WORKING) } catch (e: CancellationException) { throw e } catch (e: Exception) { null }
+            if (input != null && !input.empty) {
+                val session = reviews.start(chatId, input, auto = true)
+                val guide = withContext(Dispatchers.IO) { Review.guidelines(projects.dir(chat.projectName)) }
+                dao.insertMessage(MessageEntity(chatId = chatId, role = "user", content = Review.autoDisplay(lastUserFa(chatId)), extraContext = Review.prompt(input, guide, null)))
+                runReview(io, chatId, session)
+            }
         }
     }
 
@@ -1347,12 +1545,21 @@ class AgentManager(
     private suspend fun runSubagent(parent: ChatIo, parentMode: AgentMode, tc: ToolCall): Pair<String, Boolean> {
         val a = runCatching { AppJson.parseToJsonElement(tc.arguments).jsonObject }.getOrNull()
         val task = (a?.get("task") as? JsonPrimitive)?.contentOrNull ?: return "task required" to true
-        val title = (a["title"] as? JsonPrimitive)?.contentOrNull?.trim()?.ifBlank { null }
+        // v1.4 batch 3: a custom agent of the project (.cursor/agents, .pocketagent/agents) by name
+        val agentName = (a["agent"] as? JsonPrimitive)?.contentOrNull?.trim()?.ifBlank { null }
+        val parentChat = dao.chat(parent.chatId)
+        val custom = if (agentName == null) null else {
+            val all = parentChat?.let { c -> withContext(Dispatchers.IO) { CustomAgents.load(projects.dir(c.projectName)) } } ?: emptyList()
+            CustomAgents.find(all, agentName) ?: return ("No custom agent \"$agentName\" in this project. Available: " + all.joinToString { it.name }.ifEmpty { "none" }) to true
+        }
+        val title = (a["title"] as? JsonPrimitive)?.contentOrNull?.trim()?.ifBlank { null } ?: custom?.name
         val req = AgentMode.of((a["mode"] as? JsonPrimitive)?.contentOrNull ?: parentMode.key)
-        val mode = if (req.ordinal > parentMode.ordinal) parentMode else req   // never more permissive than parent
+        val mode = CustomAgents.mode(custom, req, parentMode)   // never more permissive than parent; read-only agents → Ask
+        val choice = CustomAgents.resolveModel(custom?.model, secure.providers.value, parentChat?.providerId)
+        val llm = choice.providerId?.let { pid -> secure.provider(pid)?.let { p -> LlmClients.forProvider(p) to (choice.model ?: p.model) } }
         val subId = UUID.randomUUID().toString().take(6)
         subagents.update { m -> m + (parent.chatId to (m[parent.chatId] ?: emptyList()) + SubProgress(subId, task.take(4000), mode.key, "queued", "", 0, title)) }
-        val io = SubIo(parent, subId, task, mode.key)
+        val io = SubIo(parent, subId, task, mode.key, custom, llm)
         return try {
             val text = subSemaphore.withPermit {
                 subagents.update { m -> m + (parent.chatId to (m[parent.chatId] ?: emptyList()).map { if (it.id == subId) it.copy(state = "running") else it }) }
@@ -1360,7 +1567,8 @@ class AgentManager(
             }
             fileLocks[parent.chatId]?.releaseAll(subId)
             subagents.update { m -> m + (parent.chatId to (m[parent.chatId] ?: emptyList()).map { if (it.id == subId) it.copy(state = "done") else it }) }
-            "Sub-agent ($subId, ${mode.key}, ${io.steps} steps) result:\n" + text.ifBlank { "(no summary)" } to false
+            "Sub-agent ($subId, ${custom?.let { "agent ${it.name}, " } ?: ""}${mode.key}${llm?.let { ", model ${it.second}" } ?: ""}, ${io.steps} steps) result:\n" +
+                (choice.note?.let { "(note: $it)\n" } ?: "") + text.ifBlank { "(no summary)" } to false
         } catch (e: CancellationException) { fileLocks[parent.chatId]?.releaseAll(subId); throw e } catch (e: Exception) {
             fileLocks[parent.chatId]?.releaseAll(subId)
             subagents.update { m -> m + (parent.chatId to (m[parent.chatId] ?: emptyList()).map { if (it.id == subId) it.copy(state = "error", status = e.message ?: "") else it }) }
@@ -1388,14 +1596,20 @@ class AgentManager(
                 io.note("⚠ compaction failed: ${e.message}", true)
             }
             val chat = dao.chat(chatId) ?: return lastText
-            val (client, model) = clientFor(chat)
+            val sub = io as? SubIo
+            val (client, model) = sub?.llm ?: clientFor(chat)
             val history = io.history()
             val general = isGeneral(chat.projectName)
-            val routes: Map<String, McpRoute> = if (mode == AgentMode.AGENT && !general) try { mcp.agentTools() } catch (e: Exception) { emptyMap() } else emptyMap()
-            val tools = if (general) ToolSpecs.all.filter { it.name in GENERAL_TOOLS } else ToolSpecs.forMode(mode).filter { !isSub || it.name !in ToolSpecs.NOT_FOR_SUBAGENTS } + mcp.specs(routes)
+            val reviewing = !isSub && !general && reviews.active(chatId) != null
+            val routes: Map<String, McpRoute> = if (mode == AgentMode.AGENT && !general && !reviewing) try { mcp.agentTools() } catch (e: Exception) { emptyMap() } else emptyMap()
+            val tools = when {
+                general -> ToolSpecs.all.filter { it.name in GENERAL_TOOLS }
+                reviewing -> ToolSpecs.forReview()
+                else -> CustomAgents.filterTools(sub?.custom, ToolSpecs.forMode(mode).filter { !isSub || it.name !in ToolSpecs.NOT_FOR_SUBAGENTS } + mcp.specs(routes))
+            }
             io.setStatus("thinking")
             val gh = githubAccountFor(chat.projectName)
-            val sys = if (general) generalPrompt(gh) else systemPrompt(chat, mode, isSub, history, routes.size, gh)
+            val sys = if (general) generalPrompt(gh) else systemPrompt(chat, mode, isSub, history, routes.size, gh, sub?.custom) + (if (reviewing) "\n\n" + Review.SYSTEM else "")
             val result = callModel(io, chatId, isSub, chat, client, model, sys, history, tools)
             io.onAssistant(result)
             if (result.text.isNotBlank()) lastText = result.text
@@ -1454,7 +1668,7 @@ class AgentManager(
             override fun online() = com.pocketagent.app.util.Connectivity.online.value
             override suspend fun awaitOnline() = com.pocketagent.app.util.Connectivity.awaitOnline()
             override fun waiting(attempt: Int, delayMs: Long, offline: Boolean, error: Throwable) {
-                io.setStatus(if (offline) "waiting_network" else "retrying")
+                io.setStatus(if (offline) "waiting_network" else "retrying:$attempt")
                 if (!isSub) statusArgs.update { it + (chatId to (delayMs / 1000).toString()) }
             }
             override fun resumed() { io.setStatus("thinking") }
@@ -1462,7 +1676,7 @@ class AgentManager(
         while (true) {
             try {
                 val c = client; val m = model
-                return com.pocketagent.app.util.NetRetry.run(hooks) {
+                return com.pocketagent.app.util.NetRetry.run(hooks, com.pocketagent.app.util.NetRetry.MODEL_BUDGET_MS) {
                     io.beginStream()
                     // v1.3: the chat's effort (sub-agents run at their parent chat's effort); unsupported models send nothing
                     try { c.complete(LlmRequest(m, sys, history, tools, effort = com.pocketagent.app.llm.Effort.of(chat0.effort))) { io.onDelta(it) } } finally { io.endStream() }
@@ -1501,6 +1715,17 @@ class AgentManager(
     }
 
     private suspend fun executeOneUnsafe(io: LoopIo, exec: ToolExecutor, tc: ToolCall, mode: AgentMode, routes: Map<String, McpRoute>) {
+        // v1.4 batch 3: review runs (read-only + report_finding), custom agents' tool limits, PR-comment chats never push
+        if (tc.name == Review.TOOL) { reportFinding(io, tc); return }
+        if (io is ChatIo && reviews.active(io.chatId) != null && !ToolSpecs.allowedInReview(tc.name)) {
+            io.onTool(tc, "Not available during a review: only read-only tools and ${Review.TOOL}. Do not change anything.", true); return
+        }
+        (io as? SubIo)?.custom?.let { ca -> if (!CustomAgents.allows(ca, tc.name)) { io.onTool(tc, "Tool '${tc.name}' is not allowed for the custom agent \"${ca.name}\"" + (if (ca.readonly) " (read-only)." else "."), true); return } }
+        val cidAny = (io as? ChatIo)?.chatId ?: (io as? SubIo)?.parent?.chatId
+        if (cidAny != null && tc.name in com.pocketagent.app.git.PrComments.BLOCKED_TOOLS && prResolves.get(cidAny)?.pushed == false) {
+            io.onTool(tc, com.pocketagent.app.git.PrComments.BLOCKED_TEXT, true); return
+        }
+        if (tc.name == "schedule_task") { scheduleTask(io, tc, mode); return }
         if (tc.name == "request_connection") { requestConnection(io, tc); return }
         if (tc.name == AskUser.TOOL) { askUser(io, tc, mode); return }
         if (tc.name == "todo_write") { todoWrite(io, tc, mode); return }
@@ -1522,6 +1747,32 @@ class AgentManager(
         }
         val out = exec.execute(tc.name, tc.arguments)
         if (out.change == null) io.onTool(tc, out.text, out.isError) else io.onChange(tc, out.change, exec)
+    }
+
+    /** v1.4 batch 3 report_finding: adds a finding to the chat's active review session. */
+    private suspend fun reportFinding(io: LoopIo, tc: ToolCall) {
+        val cid = (io as? ChatIo)?.chatId ?: run { io.onTool(tc, "Only a /review run can report findings; put them in your summary.", true); return }
+        val (f, err) = withContext(Dispatchers.IO) { reviews.add(cid, tc.arguments) }
+        if (f == null) io.onTool(tc, "${Review.TOOL}: $err", true)
+        else io.onTool(tc, Review.recorded(f, reviews.active(cid)?.findings?.size ?: 0), false)
+    }
+
+    /** v1.4 batch 3 schedule_task: validated, then always a plain-language approval card (every mode), then saved + scheduled. */
+    private suspend fun scheduleTask(io: LoopIo, tc: ToolCall, mode: AgentMode) {
+        if (io !is ChatIo) { io.onTool(tc, "Sub-agents cannot schedule tasks.", true); return }
+        if (mode != AgentMode.AGENT) { io.onTool(tc, "schedule_task is available in Agent mode only.", true); return }
+        val chat = dao.chat(io.chatId) ?: return
+        if (isGeneral(chat.projectName)) { io.onTool(tc, "schedule_task needs a project.", true); return }
+        val now = System.currentTimeMillis()
+        val (t, err) = Schedules.fromToolArgs(tc.arguments, chat.projectName, java.time.ZoneId.systemDefault(), now, Schedules.newId(now, schedules.all().size))
+        if (t == null) { io.onTool(tc, "schedule_task: $err", true); return }
+        if (!askConfirm("schedule_task", Schedules.approvalMessage(t, lastUserFa(io.chatId)), io.chatId, chat.projectName)) {
+            io.onTool(tc, "The user declined scheduling this task. Do not retry unless they ask.", true); return
+        }
+        val saved = saveSchedule(t, now)
+        io.onTool(tc, "Scheduled (id ${saved.id}): ${Schedules.describe(saved, false)}; next run " +
+            (if (saved.nextRunAt > 0) java.time.Instant.ofEpochMilli(saved.nextRunAt).atZone(Schedules.zoneOf(saved)).toLocalDateTime().toString() + " " + saved.zone else "—") +
+            ". Each run is a background task that notifies the user. They can pause, edit or delete it in Settings → Scheduled tasks.", false)
     }
 
     /** v1.4 batch 2 session_search: FTS over earlier chats (this project by default; never the chat that asks). */

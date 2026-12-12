@@ -146,7 +146,7 @@ class AnthropicClient(private val p: ProviderConfig) : LlmClient {
                         o["delta"]?.jsonObject?.get("stop_reason")?.jsonPrimitive?.contentOrNull?.let { stop = it }
                         o["usage"]?.jsonObject?.get("output_tokens")?.jsonPrimitive?.longOrNull?.let { outTok = it }
                     }
-                    "error" -> throw LlmException(o["error"].toString().take(1000))
+                    "error" -> throw LlmErrors.fromStreamError(o["error"] ?: JsonNull)
                 }
             }
             val text = blocks.values.filter { it.type == "text" }.joinToString("") { it.sb.toString() }

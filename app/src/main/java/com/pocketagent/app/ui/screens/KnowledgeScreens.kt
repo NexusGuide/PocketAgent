@@ -42,6 +42,7 @@ fun SkillsScreen(nav: NavController, project: String?) {
     val root = project?.let { app.projects.dir(it) }
     var version by remember { mutableIntStateOf(0) }
     val skills = remember(version) { app.agent.skills.list(root) }
+    val agents = remember(version, root) { com.pocketagent.app.agent.CustomAgents.load(root) }
     var editing by remember { mutableStateOf<Skill?>(null) }
     Scaffold(topBar = { PaTopBar(title = { Text(stringResource(R.string.skills) + (project?.let { " · $it" } ?: "")) }, navigationIcon = { BackButton { nav.popBackStack() } }) },
         floatingActionButton = { ExtendedFloatingActionButton(onClick = { editing = Skill("", "", "# Steps\n1. ", if (root != null) "project" else "app") }, icon = { Icon(Icons.Default.Add, null) }, text = { Text(stringResource(R.string.new_skill)) }) }) { pad ->
@@ -57,6 +58,28 @@ fun SkillsScreen(nav: NavController, project: String?) {
                             AssistChip(onClick = {}, label = { Text(sourceLabel(s.source), fontSize = 11.sp) })
                         }
                         Text(s.description, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+            // v1.4 batch 3: the project's custom sub-agents (.cursor/agents, .pocketagent/agents)
+            item {
+                Spacer(Modifier.height(8.dp))
+                Text(stringResource(R.string.custom_agents), style = MaterialTheme.typography.titleSmall)
+                Text(stringResource(if (root == null) R.string.custom_agents_open_project else R.string.custom_agents_desc), style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            if (root != null && agents.isEmpty()) item { Text(stringResource(R.string.custom_agents_none), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline) }
+            items(agents, key = { "agent:" + it.name }) { a ->
+                Card(onClick = { project?.let { p -> nav.navigate(Routes.editor(p, a.source)) } }, modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(12.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Ltr { Text(a.name, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f)) }
+                            if (a.readonly) AssistChip(onClick = {}, label = { Text(stringResource(R.string.agent_readonly), fontSize = 11.sp) }, modifier = Modifier.padding(end = 6.dp))
+                            AssistChip(onClick = {}, label = { Ltr { Text(a.model ?: stringResource(R.string.agent_model_inherit), fontSize = 11.sp, maxLines = 1) } })
+                        }
+                        Text(a.description, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Ltr { Text(a.source + (a.tools?.let { " · tools: " + it.joinToString(", ") } ?: ""), fontSize = 10.sp, fontFamily = FontFamily.Monospace,
+                            color = MaterialTheme.colorScheme.outline, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                     }
                 }
             }

@@ -111,6 +111,7 @@ fun ChatScreen(nav: NavController, chatId: Long) {
     var renaming by remember { mutableStateOf(false) }
     var applyReq by remember { mutableStateOf<Pair<String, String?>?>(null) }
     var restoreMsg by remember { mutableStateOf<MessageEntity?>(null) }
+    var reviewPick by remember { mutableStateOf<com.pocketagent.app.agent.SlashCommands.Action.Review?>(null) }
     val listState = rememberLazyListState()
     val c = chat
     val project = c?.projectName
@@ -270,6 +271,8 @@ fun ChatScreen(nav: NavController, chatId: Long) {
                                     answer = { m -> msgRow(m) },
                                     onRetry = if (last && !isRunning) ({ app.agent.continueRun(chatId) }) else null,
                                     todoCard = if (seg.key == todoSegKey && todoItems.isNotEmpty()) ({ TodoProgressCard(chatId, todoItems, liveNow) }) else null,
+                                    reviewCard = if (general) null else ({ sid -> ReviewFindingsCard(chatId, sid, isRunning) }),
+                                    prPushCard = if (general) null else ({ t -> PrPushCard(chatId, t, isRunning) }),
                                     planCard = if (general) null else ({ path ->
                                         PlanCard(path, pinned = planState?.path == path && planState.pinned, canBuild = !isRunning,
                                             onBuild = { scope.launch { if (!app.agent.buildPlan(chatId, path)) Toast.makeText(context, R.string.plan_missing, Toast.LENGTH_SHORT).show() } },
@@ -366,6 +369,9 @@ fun ChatScreen(nav: NavController, chatId: Long) {
                                 nav.navigate(com.pocketagent.app.ui.Routes.chat(id))
                             }
                             is com.pocketagent.app.agent.SlashCommands.Action.Prompt -> app.agent.send(chatId, a.display, atts.takeReady(), selection, context = a.context)
+                            // v1.4 batch 3: the dedicated review pass (scope picked in a small sheet when not typed)
+                            is com.pocketagent.app.agent.SlashCommands.Action.Review ->
+                                if (a.scope != null) app.agent.startReview(chatId, a.scope, a.extra, a.display) else reviewPick = a
                         }
                     } else if (atts.canSend(t)) {
                         voice.cancel()
@@ -397,6 +403,10 @@ fun ChatScreen(nav: NavController, chatId: Long) {
         }, confirmButton = {
             TextButton(enabled = text.isNotBlank() && !isRunning, onClick = { editing = null; app.agent.editAndResend(m.id, text) }) { Text(stringResource(R.string.send)) }
         }, dismissButton = { TextButton(onClick = { editing = null }) { Text(stringResource(R.string.cancel)) } })
+    }
+    // v1.4 batch 3: /review without a scope → pick what to review
+    reviewPick?.let { a ->
+        ReviewScopeDialog(onPick = { sc -> reviewPick = null; app.agent.startReview(chatId, sc, a.extra, a.display) }, onDismiss = { reviewPick = null })
     }
     restoreMsg?.let { m ->
         // v1.2: restore files only, or files + rewind the chat to that message (its text goes back into the composer)
@@ -516,7 +526,7 @@ private fun SubagentsCard(chatId: Long, subs: List<com.pocketagent.app.agent.Sub
 }
 
 @Composable
-private fun statusLabel(s: String?): String = when (s) {
+private fun statusLabel(s: String?): String = when (if (s?.startsWith("retrying") == true) "retrying" else s) {
     null, "thinking" -> stringResource(R.string.status_thinking)
     "awaiting_approval" -> stringResource(R.string.status_awaiting)
     "awaiting_connection" -> stringResource(R.string.status_awaiting_connection)
@@ -527,7 +537,7 @@ private fun statusLabel(s: String?): String = when (s) {
     "context" -> stringResource(R.string.status_context)
     "checkpoint" -> stringResource(R.string.status_checkpoint)
     "subagents" -> stringResource(R.string.status_subagents)
-    else -> stringResource(R.string.status_tool, s)
+    else -> stringResource(R.string.status_tool, s ?: "")
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
