@@ -49,6 +49,14 @@ fun AdvancedSettingsScreen(nav: NavController) {
                 }
                 Switch(s.showMsgTokens, { v -> app.settings.update { it.copy(showMsgTokens = v) } })
             }
+            // v1.4 batch 3: automatic review after each Agent task that changed files (default off)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(stringResource(R.string.auto_review))
+                    Text(stringResource(R.string.auto_review_desc), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Switch(s.autoReview, { v -> app.settings.update { it.copy(autoReview = v) } })
+            }
             Spacer(Modifier.height(8.dp))
             Text(stringResource(R.string.max_steps) + ": " + s.maxSteps)
             Text(stringResource(R.string.max_steps_desc), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

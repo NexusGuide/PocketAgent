@@ -86,6 +86,8 @@ object StepLabels {
             "request_connection" -> if (fa) "درخواست اتصال" else "Connection request"
             "ask_user" -> (if (fa) "پرسش: " else "Question: ") + one(a.s("question") ?: "")
             "todo_write" -> if (fa) "به‌روزرسانی فهرست کارها" else "Update to-dos"
+            "report_finding" -> (if (fa) "یافتهٔ بازبینی: " else "Review finding: ") + one(a.s("title") ?: "")
+            "schedule_task" -> if (fa) "زمان‌بندی یک کار" else "Schedule a task"
             null, "" -> if (fa) "مرحله" else "Step"
             else -> if (name.contains("__")) "MCP · " + name.substringBefore("__") + ": " + name.substringAfter("__").replace('_', ' ') else name.removePrefix("🤖 ").replace('_', ' ')
         }
@@ -124,17 +126,23 @@ object StepLabels {
             "awaiting_connection" -> if (fa) "منتظر اتصال…" else "Waiting for a connection…"
             "awaiting_answer", "ask_user" -> if (fa) "منتظر پاسخ شما…" else "Waiting for your answer…"
             "todo_write" -> if (fa) "در حال برنامه‌ریزی…" else "Planning…"
+            "report_finding" -> if (fa) "در حال بازبینی…" else "Reviewing…"
+            "schedule_task" -> if (fa) "در حال زمان‌بندی…" else "Scheduling…"
             "subagents", "spawn_subagent" -> if (fa) "زیرایجنت‌ها در حال کارند…" else "Sub-agents working…"
             "compacting" -> if (fa) "در حال خلاصه‌سازی گفتگو…" else "Compacting the chat…"
             "waiting_network" -> if (fa) "منتظر اتصال اینترنت…" else "Waiting for connection…"
             "retrying" -> if (fa) "اتصال قطع شد — دوباره تلاش می‌کنم…" else "Connection dropped — retrying…"
-            else -> when {
-                status.startsWith("git_") || status.startsWith("github_") -> if (fa) "کار با گیت…" else "Working with git…"
-                status.startsWith("memory_") || status == "load_skill" -> if (fa) "در حال آماده‌سازی…" else "Preparing…"
-                else -> if (fa) "در حال کار…" else "Working…"
-            }
+            // v1.4 batch 3: automatic retry of a failed model call, with the attempt number ("retrying:2")
+            else -> if (status.startsWith("retrying:")) retryLabel(status.removePrefix("retrying:").toIntOrNull() ?: 1, fa) else null
+        } ?: when {
+            status!!.startsWith("git_") || status.startsWith("github_") -> if (fa) "کار با گیت…" else "Working with git…"
+            status.startsWith("memory_") || status == "load_skill" -> if (fa) "در حال آماده‌سازی…" else "Preparing…"
+            else -> if (fa) "در حال کار…" else "Working…"
         }
     }
+
+    /** v1.4 batch 3: «تلاش دوباره… ۲» / "Retrying… 2" while a failed model call is retried. */
+    fun retryLabel(attempt: Int, fa: Boolean): String = if (fa) "تلاش دوباره… " + Bidi.persianDigits(attempt.toString()) else "Retrying… $attempt"
 
     /** "۱۹ث", "۲د ۵ث" / "19s", "2m 5s", "1h 3m". */
     fun elapsed(ms: Long, lang: UiLang): String {
@@ -257,6 +265,12 @@ data class RunSummary(
     val asked: List<RunMsg> = emptyList(),
     /** v1.4 batch 2: plan files this (Plan-mode) run saved — the plan card with «Build plan» (relative paths) */
     val plans: List<String> = emptyList(),
+    /** v1.4 batch 3: review sessions this run produced (the findings card) */
+    val reviews: List<String> = emptyList(),
+    /** v1.4 batch 3: a resolve-PR-comments run ended → the diff + push card */
+    val prPushes: List<com.pocketagent.app.git.PrComments.Target> = emptyList(),
+    /** v1.4 batch 3: findings the review run reported (one quiet count instead of a step row each) */
+    val findingsReported: Int = 0,
 ) {
     enum class State { RUNNING, AWAITING, DONE, STOPPED, FAILED, MAX_STEPS }
     sealed class Step { abstract val id: Long }
@@ -278,6 +292,8 @@ data class RunSummary(
             val steps = ArrayList<Step>()
             val pending = ArrayList<RunMsg>(); val conns = ArrayList<RunMsg>(); val notes = ArrayList<RunMsg>(); val questions = ArrayList<RunMsg>(); val asked = ArrayList<RunMsg>()
             val plans = ArrayList<String>()
+            val reviews = ArrayList<String>(); val prPushes = ArrayList<com.pocketagent.app.git.PrComments.Target>()
+            var findings = 0
             var hasTodos = false
             val totals = LinkedHashMap<String, FileTotal>()
             var error: String? = null; var stopped = false; var max: Int? = null; var tools = 0
@@ -289,6 +305,8 @@ data class RunSummary(
                     if (m.toolName == "request_connection" && m.changeStatus == "pending") { conns += m; continue }
                     // v1.4: the to-do list has its own card (no step row per update); a waiting question is a card, not a step
                     if (m.toolName == "todo_write") { if (!m.isError) hasTodos = true; continue }
+                    // v1.4 batch 3: findings are shown on the review card, not as one step row each
+                    if (m.toolName == com.pocketagent.app.agent.Review.TOOL) { if (!m.isError) findings++; continue }
                     if (m.toolName == "ask_user") { if (m.changeStatus == "pending") questions += m else asked += m; continue }
                     if (m.change != null && m.changeStatus == "pending") { pending += m; continue }
                     tools++
@@ -304,6 +322,8 @@ data class RunSummary(
                     when {
                         StopRule.isNudge(m.content) -> {}   // hidden "continue" nudge sent to the model
                         com.pocketagent.app.agent.Plans.parseNote(m.content) != null -> plans += com.pocketagent.app.agent.Plans.parseNote(m.content)!!
+                        com.pocketagent.app.agent.Review.parseNote(m.content) != null -> reviews += com.pocketagent.app.agent.Review.parseNote(m.content)!!
+                        com.pocketagent.app.git.PrComments.parseNote(m.content) != null -> prPushes += com.pocketagent.app.git.PrComments.parseNote(m.content)!!
                         lim != null -> max = lim
                         m.content.startsWith("⏹") -> stopped = true
                         m.isError -> error = m.content.removePrefix("⚠").trim()
@@ -326,7 +346,7 @@ data class RunSummary(
             }
             val start = user?.createdAt ?: msgs.firstOrNull()?.createdAt ?: 0
             val end = msgs.lastOrNull()?.createdAt ?: start
-            return RunSummary(state, steps, answer?.id, pending, conns, totals.values.toList(), tools, start, end, error, max, notes, questions, hasTodos, asked, plans.distinct())
+            return RunSummary(state, steps, answer?.id, pending, conns, totals.values.toList(), tools, start, end, error, max, notes, questions, hasTodos, asked, plans.distinct(), reviews.distinct(), prPushes.distinct(), findings)
         }
     }
 }

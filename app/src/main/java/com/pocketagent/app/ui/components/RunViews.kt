@@ -78,6 +78,10 @@ fun RunBlock(
     todoCard: (@Composable () -> Unit)? = null,
     /** v1.4 batch 2: the saved plan's card (relative path) under the plan answer */
     planCard: (@Composable (String) -> Unit)? = null,
+    /** v1.4 batch 3: the findings card of a review run (session id) */
+    reviewCard: (@Composable (String) -> Unit)? = null,
+    /** v1.4 batch 3: the diff + push card after a resolve-PR-comments run */
+    prPushCard: (@Composable (com.pocketagent.app.git.PrComments.Target) -> Unit)? = null,
 ) {
     val lang = uiLang()
     var expanded by rememberSaveable(key) { mutableStateOf(detailsDefault && live.running) }
@@ -101,6 +105,8 @@ fun RunBlock(
                 .background(MaterialTheme.colorScheme.error.copy(alpha = 0.08f)).padding(horizontal = 12.dp, vertical = 8.dp))
         run.answerId?.let { id -> byId[id]?.let { answer(it) } }
         if (planCard != null && !live.running) run.plans.forEach { p -> planCard(p) }
+        if (reviewCard != null && !live.running) run.reviews.forEach { r -> reviewCard(r) }
+        if (prPushCard != null && !live.running) run.prPushes.lastOrNull()?.let { t -> prPushCard(t) }
         // v1.3.3: also while the run works, so automatic edits show up at once as collapsed file +N −M rows (tap → diff)
         if (run.changed.isNotEmpty()) ChangedFilesCard(run.changed, byId, collapsed = live.running)
         run.notes.forEach { n ->

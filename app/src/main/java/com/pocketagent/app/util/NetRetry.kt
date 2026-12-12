@@ -21,6 +21,8 @@ object NetRetry {
     enum class Kind { TRANSIENT, OFFLINE, FATAL }
 
     const val BUDGET_MS = 5 * 60_000L
+    /** v1.4 batch 3: model / provider calls retry for about a minute, then the original error is shown as before. */
+    const val MODEL_BUDGET_MS = 60_000L
     private const val BASE_MS = 2_000L
     private const val CAP_MS = 30_000L
 
@@ -34,6 +36,8 @@ object NetRetry {
                 is NoRouteToHostException -> return Kind.OFFLINE
                 is ConnectException, is SocketTimeoutException, is SSLException, is SocketException -> return Kind.TRANSIENT
                 is LlmException -> return when {
+                    // v1.4 batch 3: a context that is too long never gets better by retrying, whatever status it came with
+                    isContextLength(t.message) -> Kind.FATAL
                     t.code == null -> if (looksTransient(t.message)) Kind.TRANSIENT else Kind.FATAL
                     t.code == 408 || t.code == 425 || t.code == 429 || t.code in 500..599 -> if (t.code == 429 && com.pocketagent.app.llm.Pricing.isQuotaError(t.message)) Kind.FATAL else Kind.TRANSIENT
                     else -> Kind.FATAL
@@ -48,7 +52,17 @@ object NetRetry {
     private fun looksTransient(m: String?): Boolean {
         val s = m?.lowercase() ?: return false
         return listOf("unable to resolve host", "failed to connect", "timeout", "timed out", "connection reset", "connection abort",
-            "unexpected end of stream", "stream was reset", "broken pipe", "network is unreachable", "overloaded").any { it in s }
+            "unexpected end of stream", "stream was reset", "broken pipe", "network is unreachable", "overloaded",
+            // v1.4 batch 3: provider errors that arrive as a streamed error chunk without an HTTP status
+            "provider_unavailable", "model failed to generate", "server_error", "internal server error", "internal_error", "bad gateway",
+            "service unavailable", "service_unavailable", "gateway timeout", "upstream", "rate limit", "rate_limit", "temporarily unavailable", "try again later").any { it in s }
+    }
+
+    /** "context length exceeded", "maximum context length", "prompt is too long", "too many tokens"… (never retried). */
+    fun isContextLength(m: String?): Boolean {
+        val s = m?.lowercase() ?: return false
+        return listOf("context_length", "context length", "maximum context", "context window", "prompt is too long", "too many tokens",
+            "input is too long", "reduce the length", "max_tokens_exceeded", "request too large", "prompt too long").any { it in s }
     }
 
     /** Delay before retry number [attempt] (1-based), before jitter. */
@@ -107,7 +121,8 @@ object NetRetry {
                     }
                 }
                 val d = delayFor(attempt, hooks.random(), (e as? LlmException)?.retryAfterSec)
-                if (spent + d > budgetMs) throw Exhausted(attempt, e)
+                // v1.4 batch 3: a provider / HTTP error that is still failing is shown as itself (raw text, as before); a dead network as Exhausted
+                if (spent + d > budgetMs) throw if (e is LlmException || e.cause is LlmException) e else Exhausted(attempt, e)
                 hooks.waiting(attempt, d, false, e)
                 val t0 = hooks.now(); hooks.sleep(d); spent += maxOf(d, hooks.now() - t0)
             }

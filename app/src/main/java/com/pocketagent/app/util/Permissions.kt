@@ -85,6 +85,11 @@ object PermPolicy {
     val SKILL_WRITE_TITLES: Set<String> = setOf("skill_create", "skill_patch")
     fun isSkillWrite(title: String): Boolean = title in SKILL_WRITE_TITLES
 
+    /** v1.4 batch 3: confirmations that ask in every mode (also Full auto) and that no "allow" choice can skip: scheduling a task. */
+    val ALWAYS_ASK_TITLES: Set<String> = setOf("schedule_task")
+    /** Cards without «allow for this chat» (skill writes, always-ask confirmations). */
+    fun noChatAllow(title: String): Boolean = isSkillWrite(title) || title in ALWAYS_ASK_TITLES
+
     /**
      * The kind a confirmation with [title] asks for, or null when it runs without asking. [kinds] = its classified kinds.
      * Skill writes depend only on [askBeforeSkills]; everything else follows [askingKind].
@@ -92,6 +97,7 @@ object PermPolicy {
     fun askingKindFor(title: String, mode: PermMode, auto: Set<PermKind>, kinds: Set<PermKind>, chatAllowed: Set<PermKind> = emptySet(),
                       askBeforeSkills: Boolean = false): PermKind? =
         if (isSkillWrite(title)) (if (askBeforeSkills) kinds.maxByOrNull { it.ordinal } ?: PermKind.SENSITIVE else null)
+        else if (title in ALWAYS_ASK_TITLES) kinds.maxByOrNull { it.ordinal } ?: PermKind.SENSITIVE
         else askingKind(mode, auto, kinds, chatAllowed)
 
     /** Kinds of a confirmation by its title (non-command confirmations). */
@@ -100,7 +106,7 @@ object PermPolicy {
         "git push", "Pull Request" -> PermKind.PUSH
         "http_request" -> PermKind.NETWORK
         // v1.3.4: saved secrets leaving the phone, local-network access and replacing memory always ask (SEC-01, X-3, SEC-05, SEC-04)
-        "http_request_secret", "network_private", "memory_write", "skill_create", "skill_patch" -> PermKind.SENSITIVE
+        "http_request_secret", "network_private", "memory_write", "skill_create", "skill_patch", "schedule_task" -> PermKind.SENSITIVE
         else -> PermKind.COMMAND
     }
 

@@ -112,9 +112,10 @@ class V14Batch2Test {
         assertEquals(SlashCommands.Action.SwitchMode("ask", null), SlashCommands.resolve("/ask", cmds))
         assertEquals(SlashCommands.Action.Compact, SlashCommands.resolve("/compact", cmds))
         assertEquals(SlashCommands.Action.NewChat("hi there"), SlashCommands.resolve("/new hi there", cmds))
-        val review = SlashCommands.resolve("/review focus on auth", cmds) as SlashCommands.Action.Prompt
+        // v1.4 batch 3: /review is the dedicated review pass (scope + focus), no longer a prompt
+        val review = SlashCommands.resolve("/review focus on auth", cmds) as SlashCommands.Action.Review
         assertEquals("/review focus on auth", review.display)
-        assertTrue(review.context.contains("git_diff") && review.context.contains("Critical") && review.context.contains("focus on auth") && !review.context.contains("\$ARGUMENTS"))
+        assertEquals(Review.Scope.WORKING, review.scope); assertEquals("focus on auth", review.extra)
         // skills by name
         val skill = SlashCommands.resolve("/code-review the parser", cmds) as SlashCommands.Action.Prompt
         assertTrue(skill.context.startsWith("<skill name=\"code-review\">") && skill.context.contains("git_diff") && skill.context.contains("with: the parser"))

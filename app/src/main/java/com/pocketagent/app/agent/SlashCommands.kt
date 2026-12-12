@@ -19,6 +19,11 @@ object SlashCommands {
         object Compact : Action()
         /** New chat in the same project (in [mode] = the current chat's mode); [prompt] sent there when given. */
         data class NewChat(val prompt: String?) : Action()
+        /**
+         * v1.4 batch 3: `/review` — the dedicated review pass. [scope] null = let the user pick (working tree vs HEAD, or the
+         * branch vs main / master); [extra] = focus text typed after the command.
+         */
+        data class Review(val scope: com.pocketagent.app.agent.Review.Scope?, val extra: String?, val display: String) : Action()
         /** Send [display] as the user's message with [context] attached for the model (hidden in the UI). */
         data class Prompt(val display: String, val context: String) : Action()
     }
@@ -38,7 +43,7 @@ $ARGS
         Command("agent", "Agent mode · ساخت و تغییر", Kind.BUILTIN),
         Command("ask", "Ask mode · فقط پرسش", Kind.BUILTIN),
         Command("compact", "Compact the context · خلاصه‌سازی گفتگو", Kind.BUILTIN),
-        Command("review", "Review the diff vs HEAD · بازبینی تغییرات", Kind.BUILTIN, REVIEW_PROMPT),
+        Command("review", "Review changes or branch · بازبینی تغییرات یا شاخه", Kind.BUILTIN, REVIEW_PROMPT),
         Command("new", "New chat · گفتگوی تازه", Kind.BUILTIN),
     )
     private val builtinNames = builtins.map { it.name }.toSet()
@@ -101,7 +106,7 @@ $ARGS
                 "plan", "agent", "ask" -> Action.SwitchMode(cmd.name, arg)
                 "compact" -> Action.Compact
                 "new" -> Action.NewChat(arg)
-                "review" -> Action.Prompt(text.trim(), "<command name=\"review\">\n" + expand(REVIEW_PROMPT, args) + "\n</command>")
+                "review" -> com.pocketagent.app.agent.Review.parseArgs(args).let { (sc, ex) -> Action.Review(sc, ex, text.trim()) }
                 else -> null
             }
             Kind.CUSTOM -> Action.Prompt(text.trim(), "<command name=\"${cmd.name}\" source=\"${cmd.source}\">\n" + expand(cmd.body, args) + "\n</command>\n" +

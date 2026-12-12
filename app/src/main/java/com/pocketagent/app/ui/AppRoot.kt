@@ -31,6 +31,8 @@ object Routes {
     fun chat(id: Long) = "chat/$id"
     fun editor(project: String, path: String) = "editor/${Uri.encode(project)}?path=${Uri.encode(path)}"
     fun provider(id: String) = "provider/${Uri.encode(id)}"
+    fun prs(project: String) = "prs/${Uri.encode(project)}"
+    fun pr(project: String, number: Int) = "pr/${Uri.encode(project)}/$number"
 }
 
 @Composable
@@ -100,6 +102,14 @@ fun AppRoot(openChat: Long? = null, onOpened: () -> Unit = {}) {
         composable("termux") { ExecutionScreen(nav) }
         composable("crashes") { CrashLogsScreen(nav) }
         composable("tasks") { TasksScreen(nav) }
+        // v1.4 batch 3
+        composable("schedules") { ScheduledTasksScreen(nav) }
+        composable("prs/{project}", arguments = listOf(navArgument("project") { type = NavType.StringType })) {
+            PullRequestsScreen(nav, it.arguments!!.getString("project")!!)
+        }
+        composable("pr/{project}/{number}", arguments = listOf(navArgument("project") { type = NavType.StringType }, navArgument("number") { type = NavType.IntType })) {
+            PullRequestScreen(nav, it.arguments!!.getString("project")!!, it.arguments!!.getInt("number"))
+        }
         composable("rules?project={project}", arguments = listOf(navArgument("project") { type = NavType.StringType; defaultValue = "" })) {
             RulesScreen(nav, it.arguments!!.getString("project")!!.ifBlank { null })
         }

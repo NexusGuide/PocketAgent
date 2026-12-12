@@ -15,7 +15,7 @@ object NotifText {
      * Human-readable current step: "$ npm test", "Editing src/App.kt", "Reading README.md"…
      * [status] is AgentManager's status ("thinking", a tool name, "awaiting_approval"…), [args] the running tool's arguments.
      */
-    fun step(status: String?, args: String?, w: Words, command: String? = null): String = when (status) {
+    fun step(status: String?, args: String?, w: Words, command: String? = null): String = when (if (status?.startsWith("retrying") == true) "retrying" else status) {
         null, "", "context", "checkpoint", "thinking" -> w.thinking
         "awaiting_approval" -> w.awaitingApproval
         "awaiting_connection" -> w.awaitingConnection
@@ -28,7 +28,7 @@ object NotifText {
         "write_file", "edit_file", "delete_file" -> w.editing + (path(args)?.let { " $it" } ?: "")
         "read_file", "list_dir" -> w.reading + (path(args)?.let { " $it" } ?: "")
         "search_code", "codebase_search" -> w.searching
-        else -> status.replace('_', ' ')
+        else -> status!!.replace('_', ' ')
     }
 
     private fun path(args: String?): String? = args?.let { Regex("\"path\"\\s*:\\s*\"([^\"]+)\"").find(it)?.groupValues?.get(1) }

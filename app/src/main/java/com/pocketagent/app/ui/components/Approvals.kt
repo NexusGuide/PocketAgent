@@ -66,6 +66,7 @@ private fun confirmTitle(title: String): String = when (title) {
     "http_request" -> stringResource(R.string.confirm_http)
     "skill_create" -> stringResource(R.string.confirm_skill_create)
     "skill_patch" -> stringResource(R.string.confirm_skill_patch)
+    "schedule_task" -> stringResource(R.string.confirm_schedule_task)
     else -> title.ifBlank { stringResource(R.string.confirm_generic) }
 }
 
@@ -156,7 +157,7 @@ fun ConfirmRequestCard(c: ConfirmRequest, modifier: Modifier = Modifier) {
                         Text(stringResource(R.string.perm_always_kind), fontSize = 12.sp)
                     }
                     // v1.4 batch 2: with «Ask before saving skills» on, skill writes ask every time → no «allow for this chat»
-                    if (c.chatId != null && !com.pocketagent.app.util.PermPolicy.isSkillWrite(c.title)) TextButton(onClick = { app.agent.confirmAllowing(k, c.chatId, always = false, req = c) }, contentPadding = PaddingValues(horizontal = 6.dp)) {
+                    if (c.chatId != null && !com.pocketagent.app.util.PermPolicy.noChatAllow(c.title)) TextButton(onClick = { app.agent.confirmAllowing(k, c.chatId, always = false, req = c) }, contentPadding = PaddingValues(horizontal = 6.dp)) {
                         Text(stringResource(R.string.perm_allow_chat), fontSize = 12.sp)
                     }
                 }

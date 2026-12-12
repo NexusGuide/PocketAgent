@@ -8,4 +8,12 @@
         <item quantity="one">%1$d دستور در حال اجرا</item>
         <item quantity="other">%1$d دستور در حال اجرا</item>
     </plurals>
+    <plurals name="review_dismissed_n">
+        <item quantity="one">%1$d مورد رد شد</item>
+        <item quantity="other">%1$d مورد رد شد</item>
+    </plurals>
+    <plurals name="pr_push_summary">
+        <item quantity="one">%1$d کامیت تازه · %2$d فایل تغییر کرده</item>
+        <item quantity="other">%1$d کامیت تازه · %2$d فایل تغییر کرده</item>
+    </plurals>
 </resources>
