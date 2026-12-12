@@ -108,7 +108,7 @@ object ToolSpecs {
     fun forMode(mode: AgentMode) = if (mode == AgentMode.AGENT) all else all.filter { it.name in READ_ONLY }
 }
 
-const val NOT_CONNECTED = "GitHub is not connected for this project. Call request_connection with kind=github so the user can sign in, then retry."
+const val NOT_CONNECTED = "GitHub is not connected for this project. Call request_connection with kind=github so the user can sign in, then retry. (Reading a PUBLIC repository needs no sign-in: use github_read_repo with owner/name.)"
 
 class ToolExecutor(
     private val root: File,
@@ -143,11 +143,20 @@ class ToolExecutor(
 
     private fun clip(s: String) = if (s.length > maxOut) s.take(maxOut) + "\n...[truncated ${s.length - maxOut} chars]" else s
 
-    private suspend fun ghRepo(): Pair<GitHubApi, Pair<String, String>> {
-        val t = githubAccount()?.token ?: throw IllegalStateException(NOT_CONNECTED)
-        val or = GitService.parseGithub(GitService.originUrl(root)) ?: throw IllegalStateException("Project has no GitHub 'origin' remote.")
-        return GitHubApi(t) to or
+    /** v1.3.5: read-only GitHub API: the account's token when there is one, else (or when GitHub rejects it) anonymous. */
+    private suspend fun readApi(): Pair<GitHubApi, com.pocketagent.app.git.GitHubAccount?> {
+        val acc = githubAccount()
+        return GitHubApi(acc?.token, anonymousFallback = true) to acc
     }
+
+    private suspend fun ghRepo(): Triple<GitHubApi, Pair<String, String>, com.pocketagent.app.git.GitHubAccount?> {
+        val (api, acc) = readApi()
+        val or = GitService.parseGithub(GitService.originUrl(root)) ?: throw IllegalStateException("Project has no GitHub 'origin' remote.")
+        return Triple(api, or, acc)
+    }
+
+    /** Appended to a read that went out without sign-in, so the agent keeps going instead of asking for a connection. */
+    private fun anonNote(api: GitHubApi, acc: com.pocketagent.app.git.GitHubAccount?): String = GithubReadNotes.note(api.anonymous, api.tokenRejected, acc?.login)
 
     suspend fun execute(name: String, argsJson: String): ToolOutcome = withContext(Dispatchers.IO) {
         val a = try { AppJson.parseToJsonElement(argsJson.ifBlank { "{}" }).jsonObject } catch (e: Exception) {
@@ -211,9 +220,16 @@ class ToolExecutor(
                 "github_list_repos" -> {
                     val acc = githubAccount() ?: throw IllegalStateException(NOT_CONNECTED)
                     val f = a.s("filter")?.trim()?.lowercase().orEmpty()
-                    val list = GitHubApi(acc.token).repos().filter { f.isEmpty() || it.name.lowercase().contains(f) || it.fullName.lowercase().contains(f) }
-                    ToolOutcome(if (list.isEmpty()) "No repositories" + (if (f.isNotEmpty()) " matching '$f'" else "") + " for @${acc.login}."
-                        else "Repositories of @${acc.login}:\n" + list.take(100).joinToString("\n") { "${it.fullName}" + (if (it.private) " (private)" else "") + " · ${it.defaultBranch}" + (it.description?.let { d -> " — " + d.take(100) } ?: "") })
+                    // v1.3.5: a rejected sign-in still lists the account's PUBLIC repositories (anonymous /users/{login}/repos)
+                    val api = GitHubApi(acc.token)
+                    val all = try { api.repos() } catch (e: com.pocketagent.app.git.GhHttpException) {
+                        if (e.code != 401) throw e
+                        GitHubApi(null).publicRepos(acc.login)
+                    }
+                    val list = all.filter { f.isEmpty() || it.name.lowercase().contains(f) || it.fullName.lowercase().contains(f) }
+                    val note = if (api.tokenRejected) GithubReadNotes.note(true, true, acc.login) else ""
+                    ToolOutcome((if (list.isEmpty()) "No repositories" + (if (f.isNotEmpty()) " matching '$f'" else "") + " for @${acc.login}."
+                        else "Repositories of @${acc.login}" + (if (api.tokenRejected) " (public only)" else "") + ":\n" + list.take(100).joinToString("\n") { "${it.fullName}" + (if (it.private) " (private)" else "") + " · ${it.defaultBranch}" + (it.description?.let { d -> " — " + d.take(100) } ?: "") }) + note)
                 }
                 "git_status" -> { requireRepo(); ToolOutcome(GitService.status(root).render()) }
                 "git_diff" -> { requireRepo(); ToolOutcome(clip(GitService.diff(root, a.b("staged"), a.s("path")).ifBlank { "(no changes)" })) }
@@ -259,23 +275,23 @@ class ToolExecutor(
                     if (GithubPushErrors.rejected(res)) ghFailure("Push was not accepted:\n$res") else ToolOutcome(res)
                 }
                 "github_list_issues" -> {
-                    val (api, or) = ghRepo()
+                    val (api, or, acc) = ghRepo()
                     val list = api.issues(or.first, or.second, a.s("state") ?: "open")
-                    ToolOutcome(if (list.isEmpty()) "No issues." else list.joinToString("\n") { "#${it.number} [${it.state}] ${it.title} (by ${it.user})" })
+                    ToolOutcome((if (list.isEmpty()) "No issues." else list.joinToString("\n") { "#${it.number} [${it.state}] ${it.title} (by ${it.user})" }) + anonNote(api, acc))
                 }
                 "github_read_repo" -> {
-                    val acc = githubAccount() ?: throw IllegalStateException(NOT_CONNECTED)
-                    val api = GitHubApi(acc.token)
+                    // v1.3.5: public repositories are read without sign-in (no account, or a rejected one); only private ones need it
+                    val (api, acc) = readApi()
                     val spec = a.s("repo")?.trim()?.removePrefix("https://github.com/")?.removeSuffix(".git")?.trim('/')
                     val (owner, name) = when {
                         spec.isNullOrEmpty() -> GitService.parseGithub(GitService.originUrl(root)) ?: throw IllegalStateException("No repo given and the project has no GitHub origin.")
                         spec.contains('/') -> spec.substringBefore('/') to spec.substringAfter('/').substringBefore('/')
-                        else -> (acc.login) to spec
+                        else -> (acc?.login ?: throw IllegalStateException("Give the repository as owner/name (no GitHub account is connected to guess the owner).")) to spec
                     }
                     val path = a.s("path")?.trim()?.trim('/')?.ifEmpty { null }
                     if (path != null) {
                         val (kind, text) = api.contents(owner, name, path, a.s("ref"))
-                        ToolOutcome(clip((if (kind == "dir") "Folder $owner/$name/$path:\n" else "File $owner/$name/$path:\n") + text))
+                        ToolOutcome(clip((if (kind == "dir") "Folder $owner/$name/$path:\n" else "File $owner/$name/$path:\n") + text) + anonNote(api, acc))
                     } else {
                         val meta = api.repoMeta(owner, name)
                         val ref = a.s("ref") ?: meta.defaultBranch
@@ -288,11 +304,11 @@ class ToolExecutor(
                             files.take(400).forEach { appendLine(it) }
                             if (files.size > 400) appendLine("… ${files.size - 400} more")
                             api.readme(owner, name)?.let { appendLine(); appendLine("README:"); appendLine(it.take(6000)) }
-                        }))
+                        }) + anonNote(api, acc))
                     }
                 }
                 "github_read_issue" -> {
-                    val (api, or) = ghRepo()
+                    val (api, or, acc) = ghRepo()
                     val n = a.i("number") ?: error("number required")
                     val iss = api.issue(or.first, or.second, n)
                     val comments = api.issueComments(or.first, or.second, n)
@@ -300,7 +316,7 @@ class ToolExecutor(
                         appendLine("#${iss.number} ${iss.title} [${iss.state}] by ${iss.user}")
                         appendLine(iss.url); appendLine(); appendLine(iss.body ?: "(no description)")
                         comments.forEach { (u, b) -> appendLine(); appendLine("--- comment by $u ---"); appendLine(b) }
-                    }))
+                    }) + anonNote(api, acc))
                 }
                 "github_create_branch" -> {
                     requireRepo()
@@ -310,7 +326,10 @@ class ToolExecutor(
                 }
                 "github_create_pr" -> {
                     requireRepo()
-                    val (api, or) = ghRepo()
+                    // a pull request is a write: it needs a working sign-in (no anonymous fallback)
+                    val prAcc = githubAccount() ?: throw IllegalStateException(NOT_CONNECTED)
+                    val or = GitService.parseGithub(GitService.originUrl(root)) ?: throw IllegalStateException("Project has no GitHub 'origin' remote.")
+                    val api = GitHubApi(prAcc.token)
                     val head = a.s("head") ?: GitService.currentBranch(root)
                     if (!GitService.validBranch(head)) return@withContext ToolOutcome("Invalid branch name: $head", true)
                     val base = a.s("base") ?: api.defaultBranch(or.first, or.second)

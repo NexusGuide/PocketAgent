@@ -72,12 +72,17 @@ object Untrusted {
 
 /** Where tokens may be sent. */
 object TokenPolicy {
-    /** The GitHub token is attached only for https://github.com remotes (no other host, no userinfo, no http). */
+    /**
+     * The GitHub token is attached only for https://github.com git remotes (no other host, no password in the URL, no http).
+     * It covers JGit only: GitHub REST calls go to https://api.github.com through [com.pocketagent.app.git.GitHubApi], which
+     * is not filtered here (v1.3.5 check: the pinning never stripped the token from API calls).
+     */
     fun githubTokenAllowed(url: String?): Boolean {
         if (url.isNullOrBlank()) return false
         val u = runCatching { URI(url.trim()) }.getOrNull() ?: return false
         if (!u.scheme.equals("https", true)) return false
-        if (u.rawUserInfo != null) return false
+        // v1.3.5: a username-only userinfo (https://NexusGuide@github.com/…, as some UIs copy it) is fine; a password in the URL is not
+        if (u.rawUserInfo != null && (u.rawUserInfo.contains(':') || u.rawUserInfo.isBlank())) return false
         val h = u.host?.lowercase()?.trimEnd('.') ?: return false
         if (h != "github.com" && h != "www.github.com") return false
         return u.port == -1 || u.port == 443

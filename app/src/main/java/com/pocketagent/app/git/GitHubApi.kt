@@ -16,23 +16,47 @@ data class GhAuth(val user: GhUser, val scopes: String?)
 class GhHttpException(val code: Int, message: String) : Exception(message)
 data class GhIssue(val number: Int, val title: String, val state: String, val body: String?, val user: String, val isPr: Boolean, val url: String)
 
-class GitHubApi(private val token: String, private val base: String = "https://api.github.com") {
+/**
+ * GitHub REST API. [token] null = anonymous (public data only). v1.3.5: with [anonymousFallback] a read (GET) that GitHub
+ * answers with 401 (the saved sign-in was revoked or expired) is repeated once without the Authorization header, so public
+ * repositories stay readable; [anonymous] then becomes true. Writes (POST) never fall back.
+ */
+class GitHubApi(private val token: String?, private val base: String = "https://api.github.com", private val anonymousFallback: Boolean = false) {
 
-    private fun req(path: String) = Request.Builder().url(base + path)
-        .header("Authorization", "Bearer $token")
+    /** True after a read went out without a token (no account, or the token was rejected and [anonymousFallback] was on). */
+    @Volatile var anonymous: Boolean = token == null
+        private set
+    /** True once GitHub answered 401 to this token. */
+    @Volatile var tokenRejected: Boolean = false
+        private set
+
+    private fun req(path: String, auth: Boolean = true) = Request.Builder().url(base + path).apply {
+            if (auth && token != null) header("Authorization", "Bearer $token")
+        }
         .header("Accept", "application/vnd.github+json")
         .header("X-GitHub-Api-Version", "2022-11-28")
         .header("User-Agent", "PocketAgent")
 
-    private suspend fun get(path: String): JsonElement = Http.execute(req(path).get().build()) { r ->
-        if (!r.isSuccessful) throw LlmException("GitHub " + Http.errorText(r))
-        AppJson.parseToJsonElement(Http.readLimited(r, MAX_JSON).first)
+    private suspend fun get(path: String): JsonElement {
+        val first = Http.execute(req(path, auth = !anonymous).get().build()) { r ->
+            if (r.code == 401 && token != null && !anonymous) { tokenRejected = true; if (anonymousFallback) return@execute null }
+            if (!r.isSuccessful) throw GhHttpException(r.code, "GitHub " + Http.errorText(r))
+            AppJson.parseToJsonElement(Http.readLimited(r, MAX_JSON).first)
+        }
+        if (first != null) return first
+        anonymous = true
+        return Http.execute(req(path, auth = false).get().build()) { r ->
+            if (!r.isSuccessful) throw GhHttpException(r.code, "GitHub " + Http.errorText(r) +
+                (if (r.code == 404) " (read without sign-in: the repository does not exist or is private)" else ""))
+            AppJson.parseToJsonElement(Http.readLimited(r, MAX_JSON).first)
+        }
     }
 
     private suspend fun post(path: String, body: JsonObject): JsonElement = Http.execute(
         req(path).post(body.toString().toRequestBody("application/json".toMediaType())).build()
     ) { r ->
-        if (!r.isSuccessful) throw LlmException("GitHub " + Http.errorText(r))
+        if (r.code == 401) tokenRejected = true
+        if (!r.isSuccessful) throw GhHttpException(r.code, "GitHub " + Http.errorText(r))
         AppJson.parseToJsonElement(Http.readLimited(r, MAX_JSON).first)
     }
 
@@ -67,6 +91,13 @@ class GitHubApi(private val token: String, private val base: String = "https://a
     }
 
     suspend fun repos(): List<GhRepo> = get("/user/repos?per_page=100&sort=updated&affiliation=owner,collaborator,organization_member").jsonArray.map {
+        val o = it.jsonObject
+        GhRepo(o.s("full_name") ?: "", o.s("name") ?: "", (o["owner"] as? JsonObject)?.s("login") ?: "", o.s("clone_url") ?: "",
+            o["private"]?.jsonPrimitive?.booleanOrNull ?: false, o.s("description"), o.s("default_branch") ?: "main")
+    }
+
+    /** v1.3.5: public repositories of [login] (works without a token). */
+    suspend fun publicRepos(login: String): List<GhRepo> = get("/users/${enc(login)}/repos?per_page=100&sort=updated").jsonArray.map {
         val o = it.jsonObject
         GhRepo(o.s("full_name") ?: "", o.s("name") ?: "", (o["owner"] as? JsonObject)?.s("login") ?: "", o.s("clone_url") ?: "",
             o["private"]?.jsonPrimitive?.booleanOrNull ?: false, o.s("description"), o.s("default_branch") ?: "main")

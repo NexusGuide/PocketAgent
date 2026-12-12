@@ -731,4 +731,8 @@
     <string name="embed_upload_notice">With an embedding model selected, the text of your project files is sent to that service to build the index (not .env files or keys).</string>
     <string name="cleartext_warning">⚠ http:// to a public server: your API key and code travel unencrypted. Use https://.</string>
     <string name="lock_no_credential">App lock is on but the phone has no fingerprint or screen lock, so the app opened unlocked.</string>
+    <string name="gh_signin_again">Sign in to GitHub again (browser)</string>
+    <string name="gh_dead_device">Your GitHub sign-in for @%1$s has expired or was revoked — sign in again with the browser.</string>
+    <string name="gh_dead_token">GitHub no longer accepts the saved token of @%1$s (expired or revoked) — sign in again with the browser or paste a new token.</string>
+    <string name="gh_public_still_readable">Public repositories can still be read without signing in; sign-in is only needed for push, pull requests and private repositories.</string>
 </resources>

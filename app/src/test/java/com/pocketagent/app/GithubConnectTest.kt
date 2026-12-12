@@ -53,8 +53,12 @@ class GithubConnectTest {
     }
 
     @Test fun classicTokenWithoutRepoScopeNeedsCard() = runBlocking {
-        val r = check({ GhAuth(user, "read:user, user:email") }).check(classic)
+        val r = check({ GhAuth(user, "read:user, user:email") }).check(classic.copy(via = "token"))
         assertTrue((r as GithubAuthCheck.Result.NeedsCard).reason.contains("'repo' scope"))
+        // v1.3.5: a browser sign-in is described without the word "token"
+        val d = check({ GhAuth(user, "read:user, user:email") }).check(classic) as GithubAuthCheck.Result.NeedsCard
+        assertEquals(GithubAuthCheck.Problem.MISSING_SCOPE, d.problem)
+        assertFalse(d.reason, d.reason.contains("token", ignoreCase = true))
         // a classic token with an empty scope header has no scopes at all
         assertEquals(GithubAuthCheck.Scope.MISSING_REPO, GithubAuthCheck.scopeInfo("ghp_abc", ""))
         assertEquals(GithubAuthCheck.Scope.HAS_REPO, GithubAuthCheck.scopeInfo("ghp_abc", "public_repo"))

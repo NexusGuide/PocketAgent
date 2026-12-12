@@ -55,7 +55,13 @@ fun GitHubScreen(nav: NavController) {
     fun loadRepos() = scope.launch {
         val t = token ?: return@launch
         busy = true; error = null; repos = null
-        try { repos = GitHubApi(t).repos() } catch (e: Exception) { error = e.message }
+        try { repos = GitHubApi(t).repos() } catch (e: Exception) {
+            // v1.3.5: a dead sign-in says so in the account's own terms (no "token" for browser sign-ins) and opens the sign-in
+            if (e is com.pocketagent.app.git.GhHttpException && e.code == 401) {
+                error = context.getString(if (browse?.via == "token") R.string.gh_dead_token else R.string.gh_dead_device, browse?.login ?: "")
+                adding = true
+            } else error = e.message
+        }
         busy = false
     }
     LaunchedEffect(browse?.login) { if (browse != null) loadRepos() else repos = null }

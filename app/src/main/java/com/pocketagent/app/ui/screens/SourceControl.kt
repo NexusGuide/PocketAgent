@@ -187,8 +187,8 @@ fun SourceControlTab(nav: NavController, project: String) {
             HorizontalDivider()
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(stringResource(R.string.issues), style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
-                TextButton(enabled = token != null, onClick = {
-                    scope.launch { issues = try { GitHubApi(token!!).issues(gh.first, gh.second) } catch (e: Exception) { output = e.message; emptyList() } }
+                TextButton(onClick = {   // v1.3.5: public repos' issues load without sign-in
+                    scope.launch { issues = try { GitHubApi(token, anonymousFallback = true).issues(gh.first, gh.second) } catch (e: Exception) { output = e.message; emptyList() } }
                 }) { Text(stringResource(R.string.load_issues)) }
             }
             if (token == null) Text(stringResource(R.string.github_needed), color = MaterialTheme.colorScheme.onSurfaceVariant)

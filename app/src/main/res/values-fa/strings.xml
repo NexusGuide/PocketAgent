@@ -731,4 +731,8 @@
     <string name="embed_upload_notice">با انتخاب مدل embedding، متن فایل‌های پروژه برای ساخت ایندکس به همین سرویس فرستاده می‌شود (فایل‌های .env و کلیدها نه).</string>
     <string name="cleartext_warning">⚠ آدرس http:// به یک سرور عمومی: کلید API و کد بدون رمزگذاری ارسال می‌شوند. از https:// استفاده کنید.</string>
     <string name="lock_no_credential">قفل برنامه روشن است ولی گوشی اثر انگشت یا رمز صفحه ندارد؛ برنامه بدون قفل باز شد.</string>
+    <string name="gh_signin_again">ورود دوباره با GitHub (مرورگر)</string>
+    <string name="gh_dead_device">ورود گیت‌هاب @%1$s منقضی یا لغو شده — دوباره با مرورگر وارد شوید.</string>
+    <string name="gh_dead_token">گیت‌هاب توکن ذخیره‌شدهٔ @%1$s را دیگر نمی‌پذیرد (منقضی یا لغو شده) — دوباره با مرورگر وارد شوید یا توکن تازه بگذارید.</string>
+    <string name="gh_public_still_readable">خواندن مخزن‌های عمومی بدون ورود هم کار می‌کند؛ ورود فقط برای push، PR و مخزن‌های خصوصی لازم است.</string>
 </resources>

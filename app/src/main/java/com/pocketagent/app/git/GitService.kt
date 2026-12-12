@@ -7,6 +7,7 @@ import org.eclipse.jgit.api.ListBranchCommand
 import org.eclipse.jgit.lib.PersonIdent
 import org.eclipse.jgit.lib.ProgressMonitor
 import org.eclipse.jgit.transport.RefSpec
+import org.eclipse.jgit.transport.CredentialsProvider
 import org.eclipse.jgit.transport.UsernamePasswordCredentialsProvider
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -57,10 +58,32 @@ object GitService {
 
     suspend fun init(dir: File) = withContext(Dispatchers.IO) { Git.init().setDirectory(dir).setInitialBranch("main").call().close() }
 
+    /**
+     * v1.3.5: JGit's message when the server refused the credentials (or wants some). A read (clone / fetch / pull) that
+     * fails this way with a token is retried once without one, so a public repository stays readable when the saved
+     * GitHub sign-in was revoked; a private one still fails with the same error. Push never falls back.
+     */
+    fun isAuthFailure(e: Throwable): Boolean {
+        val m = generateSequence(e) { it.cause }.take(5).mapNotNull { it.message }.joinToString(" ").lowercase()
+        return "not authorized" in m || "authentication is required" in m || "401" in m || "authentication not supported" in m || "bad credentials" in m
+    }
+
+    /** Runs a read with the token, and once more anonymously when the token was refused ([isAuthFailure]). [reset] runs before the retry. */
+    suspend fun <T> readWithFallback(token: String?, url: String?, reset: () -> Unit = {}, block: suspend (CredentialsProvider?) -> T): T {
+        val c = creds(token, url)
+        return try { block(c) } catch (e: kotlinx.coroutines.CancellationException) { throw e
+        } catch (e: Exception) {
+            if (c == null || !isAuthFailure(e)) throw e
+            reset()
+            block(null)
+        }
+    }
+
     suspend fun clone(url: String, dir: File, token: String?, onProgress: (String) -> Unit = {}) = withContext(Dispatchers.IO) {
         val monitor = CancelMonitor(coroutineContext[kotlinx.coroutines.Job], onProgress)
-        Git.cloneRepository().setURI(url).setDirectory(dir).setCredentialsProvider(creds(token, url))
-            .setProgressMonitor(monitor).call().close()
+        readWithFallback(token, url, reset = { dir.deleteRecursively() }) { c ->
+            Git.cloneRepository().setURI(url).setDirectory(dir).setCredentialsProvider(c).setProgressMonitor(monitor).call().close()
+        }
     }
 
     suspend fun status(dir: File): GitStatusInfo = withContext(Dispatchers.IO) {
@@ -138,7 +161,8 @@ object GitService {
     }
 
     suspend fun pull(dir: File, token: String?): String = withContext(Dispatchers.IO) {
-        Git.open(dir).use { g -> val r = g.pull().setCredentialsProvider(creds(token, originOf(g))).setProgressMonitor(CancelMonitor(coroutineContext[kotlinx.coroutines.Job])).call(); if (r.isSuccessful) "OK" else r.toString() }
+        val job = coroutineContext[kotlinx.coroutines.Job]
+        Git.open(dir).use { g -> readWithFallback(token, originOf(g)) { c -> val r = g.pull().setCredentialsProvider(c).setProgressMonitor(CancelMonitor(job)).call(); if (r.isSuccessful) "OK" else r.toString() } }
     }
 
     suspend fun log(dir: File, max: Int = 20): List<String> = withContext(Dispatchers.IO) {
@@ -293,6 +317,7 @@ object GitService {
     }
 
     suspend fun fetch(dir: File, token: String?): String = withContext(Dispatchers.IO) {
-        Git.open(dir).use { g -> g.fetch().setRemote("origin").setCredentialsProvider(creds(token, originOf(g))).setProgressMonitor(CancelMonitor(coroutineContext[kotlinx.coroutines.Job])).call().messages.ifBlank { "fetched" } }
+        val job = coroutineContext[kotlinx.coroutines.Job]
+        Git.open(dir).use { g -> readWithFallback(token, originOf(g)) { c -> g.fetch().setRemote("origin").setCredentialsProvider(c).setProgressMonitor(CancelMonitor(job)).call().messages.ifBlank { "fetched" } } }
     }
 }

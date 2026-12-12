@@ -31,6 +31,7 @@ import com.pocketagent.app.R
 import com.pocketagent.app.agent.ConnectionKind
 import com.pocketagent.app.agent.ConnectionRequest
 import com.pocketagent.app.agent.ConnectionTexts
+import com.pocketagent.app.agent.GithubAuthCheck
 import com.pocketagent.app.data.MessageEntity
 import com.pocketagent.app.git.DeviceFlow
 import com.pocketagent.app.ui.screens.brandIcon
@@ -53,6 +54,9 @@ fun ConnectionCard(m: MessageEntity) {
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
     var useError by remember { mutableStateOf<String?>(null) }
+    // v1.3.5: the account whose saved sign-in GitHub rejects (from the card's check, or found by a failed «Use @login»)
+    var deadLogin by remember(m.id) { mutableStateOf(if (req.signInDead) req.problemLogin else null) }
+    var deadVia0 by remember(m.id) { mutableStateOf(req.problemVia) }
     val cs = MaterialTheme.colorScheme
     val title = if (req.kind == ConnectionKind.SECRET) stringResource(R.string.connect_secret_title, req.name ?: "")
         else stringResource(R.string.connect_title, if (req.kind == ConnectionKind.MCP) "MCP · ${req.name}" else req.kind.label)
@@ -73,22 +77,42 @@ fun ConnectionCard(m: MessageEntity) {
                 }
             }
             req.reason?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant) }
-            // v1.3.3: why the app shows this card although an account may be saved (token rejected, scope missing…)
-            if (m.changeStatus == "pending") req.status?.let { Text(stringResource(R.string.connect_status, it), style = MaterialTheme.typography.bodySmall, color = cs.error) }
-            if (m.changeStatus == "pending" && req.kind == ConnectionKind.GITHUB && ghAccounts.isNotEmpty()) {
-                FlowRowCompat {
-                    ghAccounts.forEach { a ->
+            if (m.changeStatus == "pending") {
+                // v1.3.5: one status line only — a failed «Use @login» replaces the reason instead of repeating it below it.
+                // A dead sign-in (401 / expired) is said in the account's own terms: no "token" for browser sign-ins.
+                val deadVia = ghAccounts.firstOrNull { it.login.equals(deadLogin, true) }?.via ?: deadVia0
+                val line = when {
+                    useError != null -> stringResource(R.string.connect_failed, useError!!)
+                    deadLogin != null -> stringResource(if (deadVia == "token") R.string.gh_dead_token else R.string.gh_dead_device, deadLogin!!)
+                    else -> req.status?.let { stringResource(R.string.connect_status, it) }
+                }
+                line?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = cs.error) }
+                if (deadLogin != null && useError == null) Text(stringResource(R.string.gh_public_still_readable), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+            }
+            if (m.changeStatus == "pending" && req.kind == ConnectionKind.GITHUB) {
+                // v1.3.5: a dead sign-in → the browser sign-in right on the card (primary); it saves the new sign-in on the
+                // account (same login: the dead one is replaced) and completes the waiting request
+                if (deadLogin != null) DeviceFlowPanel("conn:${m.id}", label = stringResource(R.string.gh_signin_again)) { token ->
+                    PocketAgentApp.instance.agent.submitConnection(m.id, token, "device").let { if (it.ok) null else it.text }
+                }
+                // «Use @login» only for accounts whose sign-in is not known to be dead (it cannot work for those)
+                val usable = ghAccounts.filterNot { it.login.equals(deadLogin, true) }
+                if (usable.isNotEmpty()) FlowRowCompat {
+                    usable.forEach { a ->
                         PillButton(stringResource(R.string.connect_use_account, a.login), {
                             scope.launch {
                                 busy = true; useError = null
                                 val r = PocketAgentApp.instance.agent.useGithubAccountFor(m.id, a.login)
                                 busy = false
-                                if (!r.ok) useError = r.text
+                                if (!r.ok) {
+                                    if (r.problem == GithubAuthCheck.Problem.REJECTED.name || r.problem == GithubAuthCheck.Problem.EXPIRED.name) {
+                                        deadLogin = a.login; deadVia0 = a.via
+                                    } else useError = r.text
+                                }
                             }
-                        }, style = PillStyle.PRIMARY, small = true, enabled = !busy)
+                        }, style = if (deadLogin == null) PillStyle.PRIMARY else PillStyle.GHOST, small = true, enabled = !busy)
                     }
                 }
-                useError?.let { Text(stringResource(R.string.connect_failed, it), color = cs.error, style = MaterialTheme.typography.bodySmall) }
             }
             when (m.changeStatus) {
                 "pending" -> Row(verticalAlignment = Alignment.CenterVertically) {
@@ -138,8 +162,9 @@ fun ConnectSheet(messageId: Long, req: ConnectionRequest, onDone: () -> Unit) {
                 Text(stringResource(R.string.connect_secure_note), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             if (req.kind == ConnectionKind.GITHUB) {
-                if (accounts.isNotEmpty()) FlowRowCompat {
-                    accounts.forEach { a ->
+                val usable = accounts.filterNot { req.signInDead && it.login.equals(req.problemLogin, true) }
+                if (usable.isNotEmpty()) FlowRowCompat {
+                    usable.forEach { a ->
                         PillButton(stringResource(R.string.connect_use_account, a.login), {
                             scope.launch {
                                 busy = true
@@ -209,7 +234,7 @@ private fun copy(context: Context, text: String) {
  * an error text or null, then [onSuccess] runs if this panel is still on screen.
  */
 @Composable
-fun DeviceFlowPanel(key: String, enabled: Boolean = true, onSuccess: () -> Unit = {}, onToken: suspend (String) -> String?) {
+fun DeviceFlowPanel(key: String, enabled: Boolean = true, label: String? = null, onSuccess: () -> Unit = {}, onToken: suspend (String) -> String?) {
     val context = LocalContext.current
     val sessions = PocketAgentApp.instance.agent.deviceFlows
     val states by sessions.states.collectAsStateWithLifecycle()
@@ -220,7 +245,7 @@ fun DeviceFlowPanel(key: String, enabled: Boolean = true, onSuccess: () -> Unit 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         val c = st.code
         if (c == null) {
-            PillButton(stringResource(if (st.error != null) R.string.try_again else R.string.gh_signin_browser), {
+            PillButton(if (st.error != null) stringResource(R.string.try_again) else label ?: stringResource(R.string.gh_signin_browser), {
                 val appCtx = context.applicationContext
                 sessions.start(key, onCode = { code ->
                     android.os.Handler(android.os.Looper.getMainLooper()).post { runCatching { copy(appCtx, code.userCode); openUrl(context, code.verificationUri) } }

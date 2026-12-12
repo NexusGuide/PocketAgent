@@ -349,9 +349,22 @@ class AgentManager(
         }
         githubRequests.unregister(m.id)
         val r = connections.submit(req, secret, projectOf(m), via)
+        if (r.ok && req.kind == ConnectionKind.GITHUB) replaceDeadDefault(req, secret)
         if (r.ok) finishConnection(m, "saved", r.text) else if (req.kind == ConnectionKind.GITHUB) githubRequests.register(m.id, projectOf(m))
         if (r.ok && req.kind == ConnectionKind.GITHUB) onGithubConnected()
         return r
+    }
+
+    /**
+     * v1.3.5: a new sign-in from a card whose saved sign-in was dead. Same login → the upsert already replaced the dead
+     * token on that account. Another login → it becomes the default when the dead account was the default, so general
+     * chats stop using the account GitHub rejects (the dead account stays listed; the user can remove it in Settings).
+     */
+    private fun replaceDeadDefault(req: ConnectionRequest, token: String) {
+        if (!req.signInDead) return
+        val dead = req.problemLogin ?: return
+        val now = secure.githubAccounts.value.firstOrNull { it.token == token.trim() } ?: return
+        if (!now.login.equals(dead, true) && secure.githubDefault.value?.equals(dead, true) == true) secure.setDefaultGithub(now.login)
     }
 
     /** Settings → GitHub: adds an account (same store and checks as the card) and completes waiting GitHub requests. */
@@ -369,7 +382,7 @@ class AgentManager(
         // v1.3.3: one tap — the token is checked (and refreshed) first; a bad token says why instead of "connected"
         val project = projectOf(m)
         when (val c = githubCheck.check(secure.githubAccount(login), needRepo = true, repo = repoOf(project))) {
-            is GithubAuthCheck.Result.NeedsCard -> return ConnectionResult(false, c.reason)
+            is GithubAuthCheck.Result.NeedsCard -> return ConnectionResult(false, c.reason, c.problem.name)
             is GithubAuthCheck.Result.Connected -> {}
         }
         githubRequests.unregister(m.id)
@@ -398,6 +411,7 @@ class AgentManager(
         if (req == null) { io.onTool(tc, err ?: "invalid arguments", true); return }
         // v1.3.3: GitHub already connected → answer at once, no card; the card only when there is a real reason (said on it)
         var appStatus: String? = null
+        var need: GithubAuthCheck.Result.NeedsCard? = null
         val chatId0 = (io as? ChatIo)?.chatId ?: (io as? SubIo)?.parent?.chatId
         val project = chatId0?.let { dao.chat(it) }?.projectName?.takeUnless { isGeneral(it) }
         if (req.kind == ConnectionKind.GITHUB) {
@@ -406,7 +420,7 @@ class AgentManager(
                     val detail = connections.useGithubAccount(c.account.login, project)
                     io.onTool(tc, if (detail.ok && c.verified) detail.text else c.text, false); return
                 }
-                is GithubAuthCheck.Result.NeedsCard -> appStatus = c.reason
+                is GithubAuthCheck.Result.NeedsCard -> { appStatus = c.reason; need = c }
             }
         }
         if (io !is ChatIo) { io.onTool(tc, ConnectionTexts.SUBAGENT + (appStatus?.let { " ($it)" } ?: ""), true); return }
@@ -414,7 +428,9 @@ class AgentManager(
             io.onTool(tc, "No MCP server named '${req.name}'. Configured: " + secure.mcpServers.value.joinToString { it.name }.ifEmpty { "(none) — the user adds servers in Settings → MCP" }, true); return
         }
         val args = appStatus?.let { st -> runCatching { buildJsonObject {
-            AppJson.parseToJsonElement(tc.arguments.ifBlank { "{}" }).jsonObject.forEach { (k, v) -> put(k, v) }; put("app_status", st) }.toString() }.getOrNull() } ?: tc.arguments
+            AppJson.parseToJsonElement(tc.arguments.ifBlank { "{}" }).jsonObject.forEach { (k, v) -> put(k, v) }; put("app_status", st)
+            // v1.3.5: the card needs the kind of problem and how the account was added (no "token" wording for browser sign-ins)
+            need?.let { n -> put("app_problem", n.problem.name); n.account?.let { put("app_login", it.login); put("app_via", it.via) } } }.toString() }.getOrNull() } ?: tc.arguments
         val id = dao.insertMessage(MessageEntity(chatId = io.chatId, role = "tool", toolCallId = tc.id, toolName = tc.name,
             toolArgs = args, content = "", changeStatus = "pending"))
         val d = CompletableDeferred<String>()

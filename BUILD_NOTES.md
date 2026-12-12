@@ -162,3 +162,10 @@ java -jar $BT/lib/apksigner.jar verify --verbose --print-certs dist/PocketAgent-
 - Gotchas hit: Java 17's regex engine memoizes simple catastrophic patterns (`(a+)+b` is fast) — the time-limit test uses a backreference (`^(a+)+\1$`). Android unit tests compile against android.jar, so `ProcessHandle` is unavailable (kill test children with `kill -9`). A `var` captured in a `runCatching` lambda can't be smart-cast (pidOf loop).
 - Commands: kill stale fwd.py by PID; `nohup setsid /workspace/tools/build-v12.sh testReleaseUnitTest lintRelease assembleRelease &` (≈11 min with SDK 35; add `compileDebugAndroidTestKotlin` to compile androidTest) → `cp app/build/outputs/apk/release/app-release.apk …/dist/PocketAgent-v1.3.4.apk`.
 - Still owner actions: back up `keystore/pocketagent-release.jks` + password outside the sandbox; choose a LICENSE.
+
+## v1.3.5 notes (2026-12-12)
+- versionCode 10 / 1.3.5, built from /workspace/work/pa-v12 branch v1.3/effort; tag v1.3.5 pre-release (draft PR #5 updated, not merged). Same keystore; cert SHA-256 980647895cd0…928a.
+- GitHub sign-in: `GithubAuthCheck.Result.NeedsCard` carries `problem` (NO_ACCOUNT / REJECTED / EXPIRED / MISSING_SCOPE / NO_PUSH) and the account; `requestConnection` stores `app_problem`, `app_login`, `app_via` in the card's tool args (`ConnectionRequest.signInDead`). Wording depends on `GitHubAccount.via` ("device" = browser sign-in: never say "token").
+- `GitHubApi(token: String?, base, anonymousFallback)`: GET 401 → retried once without Authorization (`anonymous`, `tokenRejected`); POST never. `GitService.readWithFallback` does the same for clone/fetch/pull (`isAuthFailure`).
+- GitHub OAuth App limits to remember: max 10 tokens per user/app/scope (oldest revoked), OAuth App tokens never expire and have no refresh token (refresh only applies to GitHub Apps with expiring tokens).
+- Kotlin/JUnit gotcha: a `@Test fun x() = runBlocking { … }` whose last expression is not Unit is rejected by JUnit ("should be void") → use `runBlocking<Unit>`.

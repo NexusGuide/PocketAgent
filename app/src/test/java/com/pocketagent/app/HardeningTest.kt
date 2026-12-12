@@ -83,7 +83,9 @@ class HardeningTest {
         assertFalse(TokenPolicy.githubTokenAllowed("http://github.com/o/r.git"))
         assertFalse(TokenPolicy.githubTokenAllowed("https://github.com.evil.io/o/r.git"))
         assertFalse(TokenPolicy.githubTokenAllowed("https://evil.io/github.com/o/r.git"))
-        assertFalse(TokenPolicy.githubTokenAllowed("https://user@github.com/o/r.git"))
+        // v1.3.5: a username-only userinfo is allowed (GitHub ignores it with a token); a password in the URL is not
+        assertTrue(TokenPolicy.githubTokenAllowed("https://user@github.com/o/r.git"))
+        assertFalse(TokenPolicy.githubTokenAllowed("https://user:pw@github.com/o/r.git"))
         assertFalse(TokenPolicy.githubTokenAllowed("https://gitlab.com/o/r.git"))
         assertFalse(TokenPolicy.githubTokenAllowed(null))
         assertNotNull(GitService.creds("t", "https://github.com/o/r.git"))
