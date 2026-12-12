@@ -2,7 +2,12 @@
 build/
 app/build/
 local.properties
-keystore/
+keystore/*
+!keystore/keystore.properties.example
 dist/
 *.jks
+*.keystore
 *.apk
+!releases/*.apk
+.env
+.env.*

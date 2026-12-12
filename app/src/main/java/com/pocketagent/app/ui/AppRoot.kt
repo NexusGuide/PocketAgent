@@ -10,6 +10,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.animation.*
 import androidx.compose.animation.core.tween
@@ -37,7 +38,7 @@ fun AppRoot(openChat: Long? = null, onOpened: () -> Unit = {}) {
     val nav = rememberNavController()
     androidx.compose.runtime.LaunchedEffect(openChat) { if (openChat != null && openChat > 0) { nav.navigate(Routes.chat(openChat)); onOpened() } }
     val app = PocketAgentApp.instance
-    val confirm by app.agent.confirm.collectAsStateWithLifecycle()
+    val confirmQueue by app.agent.confirmQueue.collectAsStateWithLifecycle()
 
     val start = remember { if (app.settings.state.value.onboardingDone) "home" else "onboarding" }
     AppBackground {
@@ -55,10 +56,12 @@ fun AppRoot(openChat: Long? = null, onOpened: () -> Unit = {}) {
         }
         composable("home") { MainScreen(nav) }
         composable("settings/advanced") { AdvancedSettingsScreen(nav) }
+        composable("permissions") { PermissionsScreen(nav) }
         composable("accounts") { AccountsScreen(nav) }
         composable("appearance") { AppearanceScreen(nav) }
         composable("security") { SecurityScreen(nav) }
         composable("execution") { ExecutionScreen(nav) }
+        composable("background") { BackgroundScreen(nav) }
         composable("project/{name}?tab={tab}", arguments = listOf(navArgument("name") { type = NavType.StringType },
             navArgument("tab") { type = NavType.IntType; defaultValue = 0 })) {
             ProjectScreen(nav, it.arguments!!.getString("name")!!, it.arguments!!.getInt("tab"))
@@ -69,8 +72,17 @@ fun AppRoot(openChat: Long? = null, onOpened: () -> Unit = {}) {
         composable("editor/{project}?path={path}", arguments = listOf(
             navArgument("project") { type = NavType.StringType },
             navArgument("path") { type = NavType.StringType; defaultValue = "" })) {
+            CodeEditorScreen(nav, it.arguments!!.getString("project")!!, it.arguments!!.getString("path")!!)
+        }
+        composable("editor-classic/{project}?path={path}", arguments = listOf(
+            navArgument("project") { type = NavType.StringType },
+            navArgument("path") { type = NavType.StringType; defaultValue = "" })) {
             EditorScreen(nav, it.arguments!!.getString("project")!!, it.arguments!!.getString("path")!!)
         }
+        composable("preview/{project}", arguments = listOf(navArgument("project") { type = NavType.StringType })) {
+            PreviewScreen(nav, it.arguments!!.getString("project")!!)
+        }
+        composable("usage") { UsageScreen(nav) }
         composable("providers") { ProvidersScreen(nav) }
         composable("provider/{id}", arguments = listOf(navArgument("id") { type = NavType.StringType })) {
             ProviderEditScreen(nav, it.arguments!!.getString("id")!!)
@@ -94,13 +106,43 @@ fun AppRoot(openChat: Long? = null, onOpened: () -> Unit = {}) {
     }
 
     }
-    confirm?.let { c ->
-        AlertDialog(
-            onDismissRequest = { },
-            title = { Text(stringResource(R.string.confirm_title) + ": " + c.title) },
-            text = { androidx.compose.foundation.layout.Column(androidx.compose.ui.Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) { Text(c.message) } },
-            confirmButton = { TextButton(onClick = { app.agent.answerConfirm(true) }) { Text(stringResource(R.string.confirm_yes)) } },
-            dismissButton = { TextButton(onClick = { app.agent.answerConfirm(false) }) { Text(stringResource(R.string.cancel)) } },
-        )
+    // v1.2 hotfix: approvals of the chat on screen are inline cards there; others get the same card in a dialog
+    val visibleChat by app.agent.visibleChat.collectAsStateWithLifecycle()
+    // v1.3.4: approvals are a queue (several chats can wait); Back on the dialog answers "deny" (UI-08)
+    confirmQueue.firstOrNull { it.chatId == null || it.chatId != visibleChat }?.let { c ->
+        androidx.compose.ui.window.Dialog(onDismissRequest = { app.agent.answerConfirm(false, c) }) {
+            com.pocketagent.app.ui.components.ConfirmRequestCard(c)
+        }
+    }
+    // v1.3.4 (SEC-17): the encrypted key store could not be read; nothing is overwritten until the user resets it
+    val secureProblem by app.secure.problem.collectAsStateWithLifecycle()
+    var secureDismissed by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
+    secureProblem?.takeIf { !secureDismissed }?.let { why ->
+        var confirmReset by remember { androidx.compose.runtime.mutableStateOf(false) }
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { secureDismissed = true },
+            title = { androidx.compose.material3.Text(androidx.compose.ui.res.stringResource(com.pocketagent.app.R.string.secure_problem_title)) },
+            text = { androidx.compose.material3.Text(androidx.compose.ui.res.stringResource(if (confirmReset) com.pocketagent.app.R.string.secure_reset_confirm else com.pocketagent.app.R.string.secure_problem_body) + "\n\n" + why) },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = {
+                    if (!confirmReset) confirmReset = true else { app.secure.reset(); secureDismissed = true }
+                }) { androidx.compose.material3.Text(androidx.compose.ui.res.stringResource(com.pocketagent.app.R.string.secure_reset)) }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { secureDismissed = true }) { androidx.compose.material3.Text(androidx.compose.ui.res.stringResource(com.pocketagent.app.R.string.secure_later)) }
+            })
+    }
+    // v1.2 hotfix: after a crash, offer the saved report once (copy / share)
+    var crashFile by androidx.compose.runtime.remember {
+        val seen = app.settings.state.value.crashSeenAt
+        val files = app.crashDir.listFiles()?.toList().orEmpty()
+        val e = com.pocketagent.app.util.CrashReports.unseen(files.map { com.pocketagent.app.util.CrashReports.Entry(it.name, it.lastModified()) }, seen)
+        androidx.compose.runtime.mutableStateOf(e?.let { x -> files.first { it.name == x.name } })
+    }
+    crashFile?.let { f ->
+        com.pocketagent.app.ui.components.CrashNotice(f) {
+            app.settings.update { it.copy(crashSeenAt = maxOf(it.crashSeenAt, f.lastModified())) }
+            crashFile = null
+        }
     }
 }

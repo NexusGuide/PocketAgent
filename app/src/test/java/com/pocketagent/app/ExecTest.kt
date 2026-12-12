@@ -10,7 +10,11 @@ import java.util.concurrent.TimeUnit
 class ExecTest {
     private fun res(name: String) = javaClass.classLoader!!.getResourceAsStream("exec/$name")!!
 
-    private fun bash(script: String): Process = ProcessBuilder("bash", "-c", script).redirectErrorStream(true).start()
+    /** v1.3.4 (TEST-06): tests that need a host bash are skipped (not passed) where there is none. */
+    private fun bash(script: String): Process {
+        org.junit.Assume.assumeTrue("needs bash on the build machine", listOf("/bin/bash", "/usr/bin/bash").any { File(it).exists() })
+        return ProcessBuilder("bash", "-c", script).redirectErrorStream(true).start()
+    }
 
     // ------------------------------------------------------------ quoting / wrapping
 
@@ -174,7 +178,8 @@ class ExecTest {
 
     /** Extracts the real Alpine minirootfs when it was downloaded to the build machine (skipped otherwise). */
     @Test fun realAlpineMinirootfs() {
-        val f = File("/workspace/tools/alpine/mini-aarch64.tar.gz"); if (!f.exists()) return
+        val f = File("/workspace/tools/alpine/mini-aarch64.tar.gz")
+        org.junit.Assume.assumeTrue("Alpine fixture not on this machine", f.exists())   // v1.3.4 (TEST-02): skipped, not silently passed
         val dest = Files.createTempDirectory("alpine").toFile()
         val st = f.inputStream().use { TarExtractor.extractTarGz(it, dest) }
         assertTrue(st.files > 50 && st.symlinks > 300)

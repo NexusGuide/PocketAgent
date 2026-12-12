@@ -106,8 +106,9 @@ class CodeIndex(private val root: File, private val store: File, private val emb
         return d
     }
 
-    private fun scanFiles(): List<File> = root.walkTopDown().onEnter { it == root || it.name !in skipDirs }
-        .filter { isIndexable(it) }.take(MAX_FILES).toList()
+    /** v1.3.4: no symlinks followed (SEC-12) and no credential files (.env, keys…) indexed or sent to an embedding API (SEC-16). */
+    private fun scanFiles(): List<File> = com.pocketagent.app.util.SafeWalk.files(root, skipDirs)
+        .filter { isIndexable(it) && !com.pocketagent.app.util.SecretFiles.isSecret(it.name) }.take(MAX_FILES).toList()
 
     val stats: String get() = data?.let { "${it.files.size} files, ${it.chunks.size} chunks" + if (it.chunks.any { c -> c.vec != null }) ", embeddings: ${it.embedModel}" else ", keyword (BM25)" } ?: "not indexed"
 

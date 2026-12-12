@@ -7,21 +7,32 @@ plugins {
     id("com.google.devtools.ksp")
 }
 
+// Release signing: keystore/keystore.properties (see keystore/keystore.properties.example) or the environment variables
+// PA_KEYSTORE_FILE, PA_KEYSTORE_PASSWORD, PA_KEY_ALIAS, PA_KEY_PASSWORD. Without either, release builds are unsigned (CI).
 val ksProps = Properties().apply {
     val f = rootProject.file("keystore/keystore.properties")
     if (f.exists()) f.inputStream().use { load(it) }
+    System.getenv("PA_KEYSTORE_FILE")?.takeIf { it.isNotBlank() }?.let { setProperty("storeFile", it)
+        setProperty("storePassword", System.getenv("PA_KEYSTORE_PASSWORD") ?: ""); setProperty("keyAlias", System.getenv("PA_KEY_ALIAS") ?: "")
+        setProperty("keyPassword", System.getenv("PA_KEY_PASSWORD") ?: "") }
 }
+// storeFile is relative to app/ (as before) or to the repository root
+fun ksFile(path: String): File = file(path).takeIf { it.exists() } ?: rootProject.file(path)
+val testProxy: String? = providers.gradleProperty("pa.testProxy").orNull ?: System.getenv("PA_TEST_PROXY")
 
 android {
     namespace = "com.pocketagent.app"
-    compileSdk = 34
+    compileSdk = 35
 
     defaultConfig {
         applicationId = "com.pocketagent.app"
         minSdk = 26
-        targetSdk = 34
-        versionCode = 3
-        versionName = "1.1"
+        targetSdk = 35
+        versionCode = 10
+        versionName = "1.3.5"
+        // v1.3.4 (BUILD-08): the ABIs the bundled proot is built for (src/main/jniLibs)
+        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables { useSupportLibrary = true }
         resourceConfigurations += listOf("fa", "en")
     }
@@ -29,7 +40,7 @@ android {
     signingConfigs {
         create("release") {
             if (ksProps.isNotEmpty()) {
-                storeFile = file(ksProps.getProperty("storeFile"))
+                storeFile = ksFile(ksProps.getProperty("storeFile"))
                 storePassword = ksProps.getProperty("storePassword")
                 keyAlias = ksProps.getProperty("keyAlias")
                 keyPassword = ksProps.getProperty("keyPassword")
@@ -41,7 +52,7 @@ android {
         release {
             isMinifyEnabled = false
             isShrinkResources = false
-            signingConfig = signingConfigs.getByName("release")
+            if (ksProps.isNotEmpty()) signingConfig = signingConfigs.getByName("release")
         }
     }
     compileOptions {
@@ -63,13 +74,18 @@ android {
             )
         }
     }
-    lint { abortOnError = false; checkReleaseBuilds = false }
+    // v1.3.4 (BUILD-05): lint errors fail the build (R8 / minify stays off, see BUILD_NOTES)
+    lint { abortOnError = true; checkReleaseBuilds = true; warningsAsErrors = false }
     testOptions {
         unitTests.isReturnDefaultValues = true
         unitTests.all {
-            it.systemProperty("https.proxyHost", "127.0.0.1"); it.systemProperty("https.proxyPort", "3128")
-            it.systemProperty("http.proxyHost", "127.0.0.1"); it.systemProperty("http.proxyPort", "3128")
-            it.systemProperty("http.nonProxyHosts", "localhost|127.0.0.1")
+            // v1.3.4 (BUILD-01): a proxy only when this machine needs one (pa.testProxy=host:port in ~/.gradle/gradle.properties)
+            testProxy?.takeIf { p -> ':' in p }?.let { p ->
+                val (h, port) = p.substringBeforeLast(':') to p.substringAfterLast(':')
+                it.systemProperty("https.proxyHost", h); it.systemProperty("https.proxyPort", port)
+                it.systemProperty("http.proxyHost", h); it.systemProperty("http.proxyPort", port)
+                it.systemProperty("http.nonProxyHosts", "localhost|127.0.0.1")
+            }
             it.testLogging { events("passed", "failed", "skipped"); showStandardStreams = true; exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL }
         }
     }
@@ -94,6 +110,7 @@ dependencies {
     implementation("com.google.android.material:material:1.12.0")
 
     implementation("androidx.room:room-runtime:2.6.1")
+    implementation("androidx.work:work-runtime-ktx:2.9.1")
     implementation("androidx.room:room-ktx:2.6.1")
     ksp("androidx.room:room-compiler:2.6.1")
 
@@ -107,9 +124,21 @@ dependencies {
     implementation("org.eclipse.jgit:org.eclipse.jgit:5.13.3.202401111512-r")
     implementation("org.slf4j:slf4j-nop:1.7.36")
     implementation("io.github.java-diff-utils:java-diff-utils:4.12")
+    // Code editor (v1.2): sora-editor + TextMate grammars (assets/textmate). 0.23.5 = last release built with Kotlin 1.9.
+    implementation("io.github.Rosemoe.sora-editor:editor:0.23.5")
+    implementation("io.github.Rosemoe.sora-editor:language-textmate:0.23.5")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
+    testImplementation("org.xerial:sqlite-jdbc:3.45.3.0")   // MigrationTest: checks Room migration SQL against exported schemas
+
+    // v1.3.4 (UI-01 / TEST-01): instrumented tests (app/src/androidTest; run on a device or emulator with connectedAndroidTest)
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test:rules:1.6.1")
+    androidTestImplementation(composeBom)
+    androidTestImplementation("androidx.compose.ui:ui-test-junit4")
+    debugImplementation("androidx.compose.ui:ui-test-manifest")
 
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.0.4")
 }

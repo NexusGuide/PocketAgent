@@ -28,32 +28,59 @@ fun AdvancedSettingsScreen(nav: NavController) {
     val s by app.settings.state.collectAsStateWithLifecycle()
     val providers by app.secure.providers.collectAsStateWithLifecycle()
     var pickAc by remember { mutableStateOf(false) }
+    var pickFb by remember { mutableStateOf(false) }
     var pickEmb by remember { mutableStateOf(false) }
     Scaffold(topBar = { PaTopBar(title = { Text(stringResource(R.string.agent_editor)) }, navigationIcon = { BackButton { nav.popBackStack() } }) }) { pad ->
         Column(Modifier.padding(pad).fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Section(stringResource(R.string.agent))
+            // v1.3.3: approvals moved to Settings → Permissions
+            NavRow(stringResource(R.string.perm_settings_link)) { nav.navigate("permissions") }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text(stringResource(R.string.auto_approve))
-                    Text(stringResource(R.string.auto_approve_desc), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(stringResource(R.string.step_details))
+                    Text(stringResource(R.string.step_details_desc), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                Switch(s.autoApprove, { v -> app.settings.update { it.copy(autoApprove = v) } })
+                Switch(s.stepDetails, { v -> app.settings.update { it.copy(stepDetails = v) } })
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text(stringResource(R.string.auto_approve_commands))
-                    Text(stringResource(R.string.auto_approve_commands_desc), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(stringResource(R.string.show_msg_tokens))
+                    Text(stringResource(R.string.show_msg_tokens_desc), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                Switch(s.autoApproveCommands, { v -> app.settings.update { it.copy(autoApproveCommands = v) } })
+                Switch(s.showMsgTokens, { v -> app.settings.update { it.copy(showMsgTokens = v) } })
             }
             Spacer(Modifier.height(8.dp))
             Text(stringResource(R.string.max_steps) + ": " + s.maxSteps)
-            Slider(s.maxSteps.toFloat(), { v -> app.settings.update { it.copy(maxSteps = v.roundToInt()) } }, valueRange = 5f..100f, steps = 18)
+            Text(stringResource(R.string.max_steps_desc), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Slider(s.maxSteps.toFloat(), { v -> app.settings.update { it.copy(maxSteps = (v / 5).roundToInt() * 5) } }, valueRange = 10f..200f, steps = 37)
             Text(stringResource(R.string.context_limit) + ": " + fmtTokens(s.contextTokens.toLong()))
             Text(stringResource(R.string.context_limit_desc), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Slider(s.contextTokens.toFloat(), { v -> app.settings.update { it.copy(contextTokens = (v / 4000).roundToInt() * 4000) } }, valueRange = 8000f..200000f)
 
+            Section(stringResource(R.string.settings_network))
+            Text(stringResource(R.string.settings_network_hint), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(stringResource(R.string.settings_connect_timeout) + ": " + s.netConnectTimeout)
+            Slider(s.netConnectTimeout.toFloat(), { v -> app.settings.update { it.copy(netConnectTimeout = (v / 5).roundToInt() * 5) }; com.pocketagent.app.llm.Http.configure(app.settings.state.value.netConnectTimeout, app.settings.state.value.netReadTimeout) }, valueRange = 5f..60f)
+            Text(stringResource(R.string.settings_read_timeout) + ": " + s.netReadTimeout)
+            Slider(s.netReadTimeout.toFloat(), { v -> app.settings.update { it.copy(netReadTimeout = (v / 15).roundToInt() * 15) }; com.pocketagent.app.llm.Http.configure(app.settings.state.value.netConnectTimeout, app.settings.state.value.netReadTimeout) }, valueRange = 30f..600f)
+
+            Section(stringResource(R.string.fallback_model))
+            Text(stringResource(R.string.fallback_model_desc), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                OutlinedButton(onClick = { pickFb = true }, modifier = Modifier.weight(1f)) {
+                    Text(providers.firstOrNull { it.id == s.fallbackProvider }?.name?.let { "$it · ${s.fallbackModel}" } ?: stringResource(R.string.none))
+                }
+                if (s.fallbackProvider.isNotBlank()) TextButton(onClick = { app.settings.update { it.copy(fallbackProvider = "", fallbackModel = "") } }) { Text(stringResource(R.string.clear)) }
+            }
+
             Section(stringResource(R.string.editor))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(stringResource(R.string.fim_autocomplete))
+                    Text(stringResource(R.string.fim_autocomplete_desc), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Switch(s.fimAutocomplete, { v -> app.settings.update { it.copy(fimAutocomplete = v) } })
+            }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text(stringResource(R.string.ai_autocomplete))
@@ -73,6 +100,8 @@ fun AdvancedSettingsScreen(nav: NavController) {
                 }
                 if (s.embedProvider.isNotBlank()) TextButton(onClick = { app.settings.update { it.copy(embedProvider = "", embedModel = "") } }) { Text(stringResource(R.string.clear)) }
             }
+            // v1.3.4 (SEC-18): embeddings upload the project's text
+            if (s.embedProvider.isNotBlank()) Text(stringResource(R.string.embed_upload_notice), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
 
             Section(stringResource(R.string.integrations))
             NavRow("▶ " + stringResource(R.string.execution)) { nav.navigate("execution") }
@@ -97,6 +126,9 @@ fun AdvancedSettingsScreen(nav: NavController) {
     if (pickAc) ModelPickerDialog(s.autocompleteProvider, s.autocompleteModel, onDismiss = { pickAc = false }) { pid, m ->
         pickAc = false; app.settings.update { it.copy(autocompleteProvider = pid, autocompleteModel = m) }
     }
+    if (pickFb) ModelPickerDialog(s.fallbackProvider, s.fallbackModel, onDismiss = { pickFb = false }) { pid, m ->
+        pickFb = false; app.settings.update { it.copy(fallbackProvider = pid, fallbackModel = m) }
+    }
     if (pickEmb) ModelPickerDialog(s.embedProvider, s.embedModel.ifBlank { "text-embedding-3-small" }, onDismiss = { pickEmb = false }) { pid, m ->
         pickEmb = false; app.settings.update { it.copy(embedProvider = pid, embedModel = m) }
     }
@@ -118,5 +150,16 @@ private fun Section(title: String) {
 private fun RadioRow(label: String, selected: Boolean, onClick: () -> Unit) {
     Row(Modifier.fillMaxWidth().clickable(onClick = onClick), verticalAlignment = Alignment.CenterVertically) {
         RadioButton(selected, onClick); Text(label)
+    }
+}
+
+
+/** Settings → Background: battery optimization, Xiaomi Autostart, notifications. */
+@Composable
+fun BackgroundScreen(nav: NavController) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).navigationBarsPadding()) {
+        GlassHeader(stringResource(R.string.background_work), onBack = { nav.popBackStack() })
+        Column(Modifier.padding(horizontal = 16.dp)) { BackgroundSettingsContent() }
+        Spacer(Modifier.height(24.dp))
     }
 }

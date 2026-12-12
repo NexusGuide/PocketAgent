@@ -76,7 +76,12 @@ private val ansiLight = listOf(0xFF1E1E2E, 0xFFC62828, 0xFF2E7D32, 0xFF9A6700, 0
 fun ansiAnnotated(s: String, dark: Boolean): AnnotatedString = buildAnnotatedString {
     val pal = if (dark) ansiDark else ansiLight
     for (sp in Ansi.parse(s)) {
-        val st = SpanStyle(color = sp.fg?.let { pal[it.coerceIn(0, 15)] } ?: Color.Unspecified, fontWeight = if (sp.bold) FontWeight.Bold else null)
+        val fg = sp.fgRgb?.let { Color(0xFF000000 or it.toLong()) } ?: sp.fg?.let { pal[it.coerceIn(0, 15)] } ?: Color.Unspecified
+        val bg = sp.bgRgb?.let { Color(0xFF000000 or it.toLong()).copy(alpha = 0.55f) } ?: sp.bg?.let { pal[it.coerceIn(0, 15)].copy(alpha = 0.35f) } ?: Color.Unspecified
+        val st = SpanStyle(color = if (sp.dim && fg != Color.Unspecified) fg.copy(alpha = 0.6f) else fg, background = bg,
+            fontWeight = if (sp.bold) FontWeight.Bold else null,
+            fontStyle = if (sp.italic) androidx.compose.ui.text.font.FontStyle.Italic else null,
+            textDecoration = if (sp.underline) androidx.compose.ui.text.style.TextDecoration.Underline else null)
         withStyle(st) { append(sp.text) }
     }
 }
@@ -87,14 +92,18 @@ fun LiveOutput(runId: String, modifier: Modifier = Modifier, maxHeight: Int = 32
     val app = PocketAgentApp.instance
     val tick by app.exec.tick.collectAsStateWithLifecycle()
     val dark = LocalGlass.current.dark
-    val text = remember(runId, tick) { app.exec.output(runId).takeLast(40_000) }
+    // whole lines only (a tail never starts mid-line) and wrapped, so log lines are never cut at the edge
+    val text = remember(runId, tick) { LogText.tailLines(app.exec.output(runId), 40_000) }
     val sc = rememberScrollState()
-    LaunchedEffect(text.length) { sc.scrollTo(sc.maxValue) }
+    // v1.3.4 (EXEC-24): follow new output only while the view is at (or near) the bottom; scrolling up to read stays put
+    var follow by remember(runId) { mutableStateOf(true) }
+    LaunchedEffect(sc.isScrollInProgress) { if (!sc.isScrollInProgress) follow = sc.maxValue - sc.value < 48 }
+    LaunchedEffect(text.length) { if (follow) sc.scrollTo(sc.maxValue) }
     Ltr {
         Box(modifier.fillMaxWidth().heightIn(max = maxHeight.dp).clip(RoundedCornerShape(14.dp)).background(CodeColors.codeBg).verticalScroll(sc)) {
             SelectionContainer {
-                Text(ansiAnnotated(text.ifEmpty { "…" }, dark), fontFamily = FontFamily.Monospace, fontSize = 12.sp, lineHeight = 16.sp,
-                    modifier = Modifier.horizontalScroll(rememberScrollState()).padding(12.dp))
+                Text(ansiAnnotated(text.ifEmpty { "…" }, dark), fontFamily = FontFamily.Monospace, fontSize = 12.sp, lineHeight = 16.sp, softWrap = true,
+                    modifier = Modifier.fillMaxWidth().padding(12.dp))
             }
         }
     }
@@ -115,9 +124,10 @@ fun ExecutionScreen(nav: NavController) {
     val storage = remember(tick) { app.projects.sharedAccessGranted() }
     var testing by remember { mutableStateOf(false) }
     var testMsg by remember { mutableStateOf<String?>(null) }
-    var devRun by remember { mutableStateOf<String?>(null) }
     var linuxRun by remember { mutableStateOf<String?>(null) }
     val builtinProgress by app.exec.builtin.progress.collectAsStateWithLifecycle()
+    val inst by app.exec.installer.state.collectAsStateWithLifecycle()
+    val termuxIssue by app.exec.termuxIssue.collectAsStateWithLifecycle()
     var builtinTick by remember { mutableIntStateOf(0) }
     val reqPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { tick++ }
     val reqLegacy = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { tick++ }
@@ -192,7 +202,9 @@ fun ExecutionScreen(nav: NavController) {
                     if (testing) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
                 }
                 testMsg?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                termuxIssue?.let { TermuxFixCard(it) }
             }
+            if (st.kind != TermuxCheck.Kind.MISSING) TermuxDoctorCard({ startTest() }, testing)
             WizardStep(5, stringResource(R.string.project_folder), storage && s.sharedStorage) {
                 Text(stringResource(R.string.project_folder_desc), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (!storage) PillButton(stringResource(R.string.allow_all_files), {
@@ -206,35 +218,63 @@ fun ExecutionScreen(nav: NavController) {
                         Switch(s.sharedStorage, { v -> app.settings.update { it.copy(sharedStorage = v) }; app.projects.refresh(); tick++ })
                     }
                     Ltr { Text(app.projects.sharedRoot.path + "\n→ ~/storage/shared/PocketAgent/projects", fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                    // v1.3.2: projects on shared storage are written by Termux → Termux needs its storage permission (termux-setup-storage);
+                    // shown only while Android does not report it granted
+                    val termuxStorage = remember(tick) { app.termux.storageGranted() }
+                    if (com.pocketagent.app.termux.TermuxStorage.needsStorageHint(s.sharedStorage, termuxStorage)) {
+                        Text(stringResource(R.string.tx_storage_hint), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            PillButton(stringResource(R.string.open_termux), { com.pocketagent.app.ui.components.startTermuxStorageSetup(context) }, style = PillStyle.PRIMARY, small = true)
+                            PillButton(stringResource(R.string.tx_copy_command), {
+                                (context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager)
+                                    ?.setPrimaryClip(android.content.ClipData.newPlainText("termux", com.pocketagent.app.termux.TermuxStorage.SETUP_CMD))
+                                Toast.makeText(context, R.string.copied, Toast.LENGTH_SHORT).show()
+                            }, small = true)
+                        }
+                        TextButton(onClick = { com.pocketagent.app.ui.components.openTermuxAppInfo(context) }) { Text(stringResource(R.string.tx_termux_app_settings), fontSize = 12.sp) }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(stringResource(R.string.tx_shared_ipc))
+                            Text(stringResource(R.string.tx_shared_ipc_desc), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Switch(s.termuxSharedIpc, { v -> app.settings.update { it.copy(termuxSharedIpc = v) } })
+                    }
                     val pending = remember(tick, s.sharedStorage) { app.projects.countIn(shared = false) }
                     if (s.sharedStorage && pending > 0) PillButton(stringResource(R.string.migrate_n, pending), {
                         scope.launch { val n = app.projects.moveAll(true); Toast.makeText(context, context.getString(R.string.moved_n, n), Toast.LENGTH_SHORT).show(); tick++ }
                     }, style = PillStyle.PRIMARY, small = true)
                 }
             }
-            WizardStep(6, stringResource(R.string.dev_tools), null) {
+            WizardStep(6, stringResource(R.string.dev_tools), inst.packages.all { it.ticked }.takeIf { it }) {
                 Text(stringResource(R.string.dev_tools_desc), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                // state lives in ToolInstaller (app scope + saved to disk): survives leaving this screen
                 var picked by remember { mutableStateOf(PackageCommands.DEV_TOOLS.toSet()) }
-                FlowRowCompat {
-                    PackageCommands.DEV_TOOLS.forEach { p ->
-                        FilterChip(p in picked, { picked = if (p in picked) picked - p else picked + p }, label = { Text(p, fontFamily = FontFamily.Monospace, fontSize = 12.sp) }, shape = CircleShape)
-                    }
+                LaunchedEffect(active) { if (active != null) app.exec.installer.detect() }
+                if (inst.detecting) Row(verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp); Spacer(Modifier.width(8.dp))
+                    Text(stringResource(R.string.pkg_detecting), style = MaterialTheme.typography.labelMedium)
                 }
-                val runs by app.exec.runs.collectAsStateWithLifecycle()
-                val devState = runs.firstOrNull { it.id == devRun }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    PillButton(stringResource(R.string.install_selected), {
-                        val sel = PackageCommands.DEV_TOOLS.filter { it in picked }
-                        val engine = app.exec.activeEngine()
-                        val cmd = if (engine == EngineKind.BUILTIN) PackageCommands.alpine(PackageCommands.toAlpine(sel), true) else PackageCommands.termux(sel, update = true)
-                        app.agent.background { app.exec.run(null, cmd, null, 3600, source = "setup", onStart = { devRun = it }) }
-                    }, enabled = picked.isNotEmpty() && active != null && devState?.state != "running", style = PillStyle.PRIMARY, small = true, icon = Icons.Default.PlayArrow)
-                    if (devState?.state == "running") PillButton(stringResource(R.string.stop), { app.exec.stop(devState.id) }, style = PillStyle.DANGER, small = true)
+                inst.blocker?.let { err ->
+                    InstallBlockerCard(err,
+                        onBuiltin = if (app.exec.builtin.available) ({
+                            app.settings.update { it.copy(engine = "builtin") }
+                            app.exec.installer.dismissBlocker()
+                            app.exec.installer.install(inst.packages.filter { !it.ticked && it.name in picked }.map { it.name }, com.pocketagent.app.exec.EngineKind.BUILTIN)
+                        }) else null,
+                        onDismiss = { app.exec.installer.dismissBlocker() })
                 }
-                if (devState != null) {
-                    StatusDot(if (devState.state == "running") null else devState.state == "done", runStateLabel(devState))
-                    LiveOutput(devState.id)
+                InstallPackageList(inst, picked) { p -> picked = if (p in picked) picked - p else picked + p }
+                val todo = inst.packages.filter { !it.ticked && it.name in picked }.map { it.name }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (!inst.running) PillButton(stringResource(R.string.install_selected) + if (todo.isNotEmpty()) " (${todo.size})" else "", { app.exec.installer.install(todo) },
+                        enabled = todo.isNotEmpty() && active != null, style = PillStyle.PRIMARY, small = true, icon = Icons.Default.PlayArrow)
+                    else PillButton(stringResource(R.string.stop), { app.exec.installer.cancel() }, style = PillStyle.DANGER, small = true)
+                    if (!inst.running) PillButton(stringResource(R.string.pkg_recheck), { app.exec.installer.detect(force = true) }, enabled = active != null && !inst.detecting, small = true)
                 }
+                if (inst.running) Text(when (inst.phase) { "preflight" -> stringResource(R.string.pkg_preflight); "update" -> stringResource(R.string.pkg_updating); null -> ""; else -> stringResource(R.string.pkg_installing, inst.phase!!) } +
+                    " · " + inst.overallPercent + "%", style = MaterialTheme.typography.labelMedium)
+                if (inst.log.isNotEmpty()) InstallLog(inst.log)
             }
 
             // ---------------------------------------------------------------- built-in Linux
@@ -270,7 +310,10 @@ fun ExecutionScreen(nav: NavController) {
                     if (installed) PillButton(stringResource(R.string.test), {
                         app.agent.background { app.exec.run(null, "uname -a; cat /etc/alpine-release; id; pwd", null, 60, engine = EngineKind.BUILTIN, onStart = { linuxRun = it }) }
                     }, small = true)
-                    if (installed) PillButton(stringResource(R.string.remove), { scope.launch { b.uninstall(); builtinTick++ } }, style = PillStyle.DANGER, small = true)
+                    if (installed) PillButton(stringResource(R.string.remove), { scope.launch {
+                        // v1.3.4 (EXEC-07): not while a command runs inside it
+                        if (!b.uninstall()) android.widget.Toast.makeText(context, R.string.linux_remove_busy, android.widget.Toast.LENGTH_LONG).show()
+                        builtinTick++ } }, style = PillStyle.DANGER, small = true)
                 }
                 linuxRun?.let { Spacer(Modifier.height(8.dp)); LiveOutput(it, maxHeight = 200) }
             }
@@ -278,8 +321,12 @@ fun ExecutionScreen(nav: NavController) {
             // ---------------------------------------------------------------- command options
             SectionLabel(stringResource(R.string.command_options))
             GlassCard(Modifier.fillMaxWidth()) {
-                SwitchRow(stringResource(R.string.auto_approve_commands), stringResource(R.string.auto_approve_commands_desc), s.autoApproveCommands, icon = Icons.Default.CheckCircle) { v ->
-                    app.settings.update { it.copy(autoApproveCommands = v) }
+                // v1.3.3: command approvals live in Settings → Permissions
+                Row(Modifier.fillMaxWidth().clickable { nav.navigate("permissions") }.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.CheckCircle, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.width(12.dp))
+                    Text(stringResource(R.string.perm_settings_link), style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                    Chevron()
                 }
                 GroupDivider()
                 Column(Modifier.padding(16.dp)) {
@@ -354,7 +401,7 @@ fun TerminalTab(nav: NavController, project: String) {
     val running = runs.filter { it.state == "running" && it.keepRunning }
 
     LaunchedEffect(Unit) {
-        if (!s.execWizardSeen && !app.exec.termuxStatus().ready) { app.settings.update { it.copy(execWizardSeen = true) }; nav.navigate("execution") }
+        if (!s.execWizardSeen && !kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { app.exec.termuxStatus().ready }) { app.settings.update { it.copy(execWizardSeen = true) }; nav.navigate("execution") }
     }
 
     fun submit() {

@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- v1.3.4 (SEC-13): only the folders the app actually shares (camera capture, project export, attachments, crash reports). -->
 <paths>
-    <cache-path name="cache" path="." />
-    <external-files-path name="ext" path="." />
-    <files-path name="files" path="." />
-    <external-path name="shared" path="PocketAgent/" />
+    <cache-path name="camera" path="camera/" />
+    <cache-path name="export" path="export/" />
+    <files-path name="attachments" path="attachments/" />
+    <files-path name="crash" path="crash/" />
 </paths>

@@ -104,3 +104,68 @@ java -jar $BT/lib/apksigner.jar verify --verbose --print-certs dist/PocketAgent-
 - Vector drawables (brand marks, adaptive icon) were previewed with a small converter `/workspace/tools/vd2svg.py` (VectorDrawable → SVG → PNG via cairosvg); previews: `work/pocketagent-v1.1-icon-preview.png`, `work/pocketagent-v1.1-brand-marks.png`.
 - Kotlin gotcha hit: `a ?: b == "x"` parses as `(a ?: b) == "x"` (elvis binds tighter than ==) — caught by the keep_running unit test.
 - Commands: `nohup setsid /workspace/tools/build.sh testReleaseUnitTest assembleRelease &` → `cp app/build/outputs/apk/release/app-release.apk dist/PocketAgent-v1.1.apk`.
+
+## 12. v1.2 part 1 notes (UI polish)
+- Room schema v3 (`app/schemas/.../3.json`): `chats.pinned INTEGER NOT NULL DEFAULT 0`, `AppDatabase.MIGRATION_2_3` (SQL in `MIGRATION_2_3_SQL`).
+  `MigrationTest` (testImplementation `org.xerial:sqlite-jdbc:3.45.3.0`) builds a v2 DB from `2.json`, runs the migration SQL and compares
+  tables/columns/defaults/FKs/indices with a fresh DB from `3.json` — no manual sqlite3 check needed any more.
+- Line icons: `tools/gen_icons.py` writes `res/drawable/ic_line_*.xml` (Lucide-style geometry, ISC; stroke 1.8, tinted at use site).
+- Strings still come from `tools/gen_strings.py` (Persian default + `values-en`).
+- Sandbox toolchain was rebuilt from scratch for this part (no /workspace/tools): Temurin 17 aarch64, cmdline-tools + platform 34 + build-tools 34.0.0,
+  arm64 aapt2 override, local proxy forwarder; the TLS-intercepting gateway CA had to be imported into the JDK `cacerts` for Gradle downloads.
+  Local builds were signed with a throwaway key (not the release key).
+
+## 13. v1.2 part 2 notes (connections & GitHub)
+- Room schema v4 (`app/schemas/.../4.json`): new table `project_settings(projectName PK, githubAccount)`; `AppDatabase.MIGRATION_3_4`
+  (SQL in `MIGRATION_3_4_SQL`), checked by `MigrationTest` (3→4 and the 2→4 chain).
+- GitHub accounts live in `SecureStore` (`github_accounts` JSON list + `github_default`), encrypted; a v1.1 single token is migrated to
+  the first account on first start. `SecureStore.githubToken` still emits the default account's token.
+- OAuth Device Flow (`git/DeviceFlow.kt`) uses the public OAuth App client id `Ov23liwiKbY2JcHHYg9d` (no client secret), scope
+  `repo read:user user:email workflow`. Unit-tested with MockWebServer and a fake clock (no real waiting).
+- No new dependencies.
+
+## 14. v1.2 part 3 notes (attachments, camera & voice)
+- No Room schema change (still v4): attachment metadata stays in `messages.attachmentsJson`; `Attachment` gained optional
+  `size`, `width`, `height` (defaults 0, so v1.0/v1.1 rows decode unchanged — covered by `AttachmentsTest`).
+- New permissions: `CAMERA` and `RECORD_AUDIO` (both requested at runtime, only when the user taps Camera / mic);
+  `uses-feature` camera, camera.any, microphone all `required=false`. `<queries>` adds `android.speech.RecognitionService`
+  (needed for `SpeechRecognizer.isRecognitionAvailable` on Android 11+) and `IMAGE_CAPTURE`.
+- Camera uses `ActivityResultContracts.TakePicture` into `cacheDir/camera/` through the existing FileProvider (`cache-path`).
+- Images are EXIF-rotated and downscaled to ≤1568 px JPEG q85 on import (pure math in `util/Attachments.kt`, unit-tested).
+- Voice input: platform `SpeechRecognizer` (no new library); language from Settings → App → Voice input language (auto/fa-IR/en-US).
+- New line icons (camera, file_text, file_code, file_archive, file_media, stop) via `tools/gen_icons.py`. No new dependencies.
+
+## 11. v1.2 part 4 notes
+- New dependency: `androidx.work:work-runtime-ktx:2.9.1` (ResumeWorker — backup restart of interrupted agent tasks).
+- No Room schema change (still v4). Resume state lives in `filesDir/active_tasks.json`, dev-tools install state in `filesDir/tool_install.json`.
+- New permission `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` (asked with an explanation in Settings → Background work).
+- Plurals live in `res/values*/plurals.xml` (hand-written; `tools/gen_strings.py` only generates strings.xml).
+
+## v1.3.3 notes (2026-12-11)
+- versionCode 8 / 1.3.3, built from /workspace/work/pa-v12 branch v1.3/effort, tag v1.3.3 pre-release (draft PR #5 updated, not merged). 213 unit tests, lint 0 errors. Same keystore; cert SHA-256 980647895cd0…928a.
+- Build: `/workspace/tools/build-v12.sh testReleaseUnitTest lintRelease assembleRelease` (detached; /tmp/gbuild.status). Kill a stale fwd.py by PID (`ps aux | grep [f]wd.py`), not `pkill -f fwd.py` (that kills the calling shell).
+- Strings: add rows to /workspace/work/scratch/p56_strings.txt and run apply_strings.py (never gen_strings.py).
+- Kotlin raw-string gotcha: `"""\$HOME"""` is a template in a raw string (`\` is not an escape there) → write `${'$'}HOME`.
+- GitHub connection path: request_connection(github) → GithubRequests.preCheck (GithubAuthCheck: GET /user + X-OAuth-Scopes, refresh, fine-grained → GET /repos permissions.push) → card only with a reason (app_status). Any successful connect → AgentManager.onGithubConnected() completes waiting requests. Device flow polls in AgentManager.deviceFlows (app scope). Push/PR auth failures → GithubPushErrors.
+- Push: `git push origin v1.3/effort` from pa-v12 with the shell's github credentials provider (no token in the URL).
+
+## v1.3.4 notes (2026-12-11)
+- versionCode 9 / 1.3.4, **compileSdk/targetSdk 35** (minSdk 26), AGP 8.5.2 with `android.suppressUnsupportedCompileSdk=35` (project gradle.properties). Built from /workspace/work/pa-v12 branch v1.3/effort; tag v1.3.4 pre-release (draft PR #5 updated, not merged). 248 unit tests, lint 0 errors (lint now `abortOnError = true`, `checkReleaseBuilds = true`). Same keystore; cert SHA-256 980647895cd0…928a. R8 still off.
+- SDK: `platforms;android-35` installed with sdkmanager through the local proxy (same command as §3); build-tools stay 34.0.0 (arm64 aapt2 35.0.2 override).
+- **Sandbox-only Gradle settings moved out of the repo** (BUILD-01/02): `/workspace/tools/gradle-home/gradle.properties` (GRADLE_USER_HOME used by build-v12.sh) now holds the aapt2 override, the 127.0.0.1:3128 proxy, workers/daemon settings and `pa.testProxy=127.0.0.1:3128` (unit-test proxy; `app/build.gradle.kts` sets test proxy properties only when it is present). The committed `gradle.properties` has no machine paths.
+- Signing: `keystore/keystore.properties` (gitignored; template `keystore/keystore.properties.example` is committed via `keystore/*` + `!keystore/keystore.properties.example`), or env `PA_KEYSTORE_FILE/PA_KEYSTORE_PASSWORD/PA_KEY_ALIAS/PA_KEY_PASSWORD`. `storeFile` may be relative to app/ or the repo root. Without either, release builds are unsigned (CI).
+- CI: `.github/workflows/ci.yml` (temurin 17, setup-android, `testReleaseUnitTest lintRelease assembleDebug assembleRelease`, no secrets). Instrumented tests in `app/src/androidTest` (compile with `compileDebugAndroidTestKotlin`; run with `connectedDebugAndroidTest` on a device — not possible here).
+- Built-in Linux pinned to Alpine **3.25.0** (`AlpineReleases.PINNED`, per-arch SHA-256 from dl-cdn v3.25 .sha256 files, fail-closed). Fixture for the hash/extract test: `/workspace/tools/alpine/mini-aarch64-3.25.0.tar.gz`. To move to a newer Alpine: update version/branch/hashes/sizes in ExecCore.kt and the fixture.
+- Native libs: `tools/patch-proot.sh` documents/reproduces the jniLibs; `tools/native-libs.sha256` pins them. `ndk.abiFilters` = arm64-v8a, armeabi-v7a, x86_64.
+- Strings: English is now the **default** resource set (`res/values`), Persian is `res/values-fa` (I18N-01). `/workspace/work/scratch/apply_strings.py` was updated accordingly (fa column → values-fa, en column → values); `tools/gen_strings.py` header/map updated too (still never run). `HardeningTest.stringResourcesInSync` checks both files have the same keys.
+- New code: `util/Hardening.kt` (SecretEncodings, Untrusted, TokenPolicy, NetGuard, RegexGuard, SafeWalk, PathSafety, AtomicFiles, ContentHash, SecretFiles, ApprovalTimeout, McpNames, ProcTree, TokenEstimate); tests in `HardeningTest.kt`.
+- Gotchas hit: Java 17's regex engine memoizes simple catastrophic patterns (`(a+)+b` is fast) — the time-limit test uses a backreference (`^(a+)+\1$`). Android unit tests compile against android.jar, so `ProcessHandle` is unavailable (kill test children with `kill -9`). A `var` captured in a `runCatching` lambda can't be smart-cast (pidOf loop).
+- Commands: kill stale fwd.py by PID; `nohup setsid /workspace/tools/build-v12.sh testReleaseUnitTest lintRelease assembleRelease &` (≈11 min with SDK 35; add `compileDebugAndroidTestKotlin` to compile androidTest) → `cp app/build/outputs/apk/release/app-release.apk …/dist/PocketAgent-v1.3.4.apk`.
+- Still owner actions: back up `keystore/pocketagent-release.jks` + password outside the sandbox; choose a LICENSE.
+
+## v1.3.5 notes (2026-12-12)
+- versionCode 10 / 1.3.5, built from /workspace/work/pa-v12 branch v1.3/effort; tag v1.3.5 pre-release (draft PR #5 updated, not merged). Same keystore; cert SHA-256 980647895cd0…928a.
+- GitHub sign-in: `GithubAuthCheck.Result.NeedsCard` carries `problem` (NO_ACCOUNT / REJECTED / EXPIRED / MISSING_SCOPE / NO_PUSH) and the account; `requestConnection` stores `app_problem`, `app_login`, `app_via` in the card's tool args (`ConnectionRequest.signInDead`). Wording depends on `GitHubAccount.via` ("device" = browser sign-in: never say "token").
+- `GitHubApi(token: String?, base, anonymousFallback)`: GET 401 → retried once without Authorization (`anonymous`, `tokenRejected`); POST never. `GitService.readWithFallback` does the same for clone/fetch/pull (`isAuthFailure`).
+- GitHub OAuth App limits to remember: max 10 tokens per user/app/scope (oldest revoked), OAuth App tokens never expire and have no refresh token (refresh only applies to GitHub Apps with expiring tokens).
+- Kotlin/JUnit gotcha: a `@Test fun x() = runBlocking { … }` whose last expression is not Unit is rejected by JUnit ("should be void") → use `runBlocking<Unit>`.

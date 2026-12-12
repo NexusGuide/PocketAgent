@@ -26,7 +26,11 @@ data class ProviderConfig(
 )
 
 @Serializable
-data class ToolCall(val id: String, val name: String, val arguments: String)
+data class ToolCall(
+    val id: String, val name: String, val arguments: String,
+    /** v1.3: the turn's reasoning to send back with this call (Anthropic thinking blocks as JSON, DeepSeek reasoning_content); first call of a turn only. */
+    val thinking: String? = null,
+)
 
 /** An image attached to a user message (base64, no data: prefix). */
 data class ImagePart(val mime: String, val base64: String)
@@ -38,6 +42,8 @@ data class LlmMessage(
     val toolCallId: String? = null,
     val toolName: String? = null,
     val images: List<ImagePart> = emptyList(),
+    /** v1.3.4 (LLM-02): a tool result that is an error (Anthropic tool_result is_error). */
+    val isError: Boolean = false,
 )
 
 data class ToolSpec(val name: String, val description: String, val parameters: JsonObject)
@@ -48,6 +54,8 @@ data class LlmRequest(
     val messages: List<LlmMessage>,
     val tools: List<ToolSpec> = emptyList(),
     val maxTokens: Int = 8192,
+    /** v1.3: effort for this call (null = send nothing; the client maps it per provider, see EffortMap). */
+    val effort: Effort? = null,
 )
 
 data class LlmResult(
@@ -56,9 +64,11 @@ data class LlmResult(
     val inputTokens: Long,
     val outputTokens: Long,
     val stopReason: String?,
+    /** v1.3: reasoning / thinking tokens when the API reports them (already included in [outputTokens]). */
+    val reasoningTokens: Long = 0,
 )
 
-class LlmException(message: String) : Exception(message)
+class LlmException(message: String, val code: Int? = null, val retryAfterSec: Long? = null) : Exception(message)
 
 interface LlmClient {
     /** Streams a completion; [onDelta] receives text chunks as they arrive. */

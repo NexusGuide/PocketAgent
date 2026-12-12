@@ -119,11 +119,14 @@ private fun McpEditDialog(initial: McpServerConfig, onDismiss: () -> Unit) {
     var busy by remember { mutableStateOf(false) }
     var msg by remember { mutableStateOf<String?>(null) }
     var tryTool by remember { mutableStateOf<McpToolInfo?>(null) }
-    val exists = app.secure.mcpServers.value.any { it.id == c.id }
+    val servers by app.secure.mcpServers.collectAsStateWithLifecycle()
+    val exists = servers.any { it.id == c.id }
     AlertDialog(onDismissRequest = onDismiss, title = { Text(if (exists) c.name else stringResource(R.string.add_server)) }, text = {
         Column(Modifier.heightIn(max = 560.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             OutlinedTextField(c.name, { c = c.copy(name = it) }, label = { Text(stringResource(R.string.name)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(c.url, { c = c.copy(url = it.trim()) }, label = { Text("URL") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(c.url, { c = c.copy(url = it.trim()) }, label = { Text("URL") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+                isError = com.pocketagent.app.util.NetGuard.cleartextToPublic(c.url),
+                supportingText = if (com.pocketagent.app.util.NetGuard.cleartextToPublic(c.url)) { { Text(stringResource(R.string.cleartext_warning)) } } else null)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 listOf("http" to "Streamable HTTP", "sse" to "SSE").forEach { (k, l) ->
                     FilterChip(c.transport == k, { c = c.copy(transport = k) }, label = { Text(l, fontSize = 12.sp) }, modifier = Modifier.padding(end = 6.dp))

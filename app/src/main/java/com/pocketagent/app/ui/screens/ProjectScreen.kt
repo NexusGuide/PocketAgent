@@ -18,6 +18,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
@@ -53,6 +54,7 @@ fun ProjectScreen(nav: NavController, name: String, initialTab: Int = 0) {
     Column(Modifier.fillMaxSize()) {
         GlassHeader(name, onBack = { nav.popBackStack() }, subtitle = app.projects.termuxPath(name)) {
             IconButton(onClick = { nav.navigate(Routes.editor(name, "")) }) { Icon(Icons.Default.Edit, stringResource(R.string.editor)) }
+            IconButton(onClick = { nav.navigate("preview/" + android.net.Uri.encode(name)) }) { Icon(painterResource(R.drawable.ic_line_globe), stringResource(R.string.preview)) }
             Box {
                 IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, null) }
                 DropdownMenu(menu, { menu = false }) {
@@ -87,7 +89,7 @@ fun ProjectScreen(nav: NavController, name: String, initialTab: Int = 0) {
 suspend fun newChat(project: String, mode: String = "agent", prompt: String? = null): Long {
     val app = PocketAgentApp.instance
     val p = app.secure.providers.value.firstOrNull()
-    val id = app.db.chatDao().insertChat(ChatEntity(projectName = project, title = "", providerId = p?.id, model = p?.model, mode = mode))
+    val id = app.db.chatDao().insertChat(ChatEntity(projectName = project, title = "", providerId = p?.id, model = p?.model, mode = mode, effort = app.settings.lastEffort.key))
     if (prompt != null) app.agent.send(id, prompt)
     return id
 }
@@ -216,7 +218,7 @@ private fun FilesTab(nav: NavController, project: String) {
         TextInputDialog(stringResource(if (isDir) R.string.new_folder else R.string.new_file), stringResource(R.string.path_hint), parent, stringResource(R.string.create),
             onConfirm = { p ->
                 val f = File(root, p).canonicalFile
-                if (f.path.startsWith(root.canonicalPath)) {
+                if (com.pocketagent.app.util.PathSafety.isInside(f, root, allowRoot = false)) {
                     if (isDir) f.mkdirs() else { f.parentFile?.mkdirs(); if (!f.exists()) f.writeText("") }
                     version++
                     if (!isDir) nav.navigate(Routes.editor(project, f.relativeTo(root.canonicalFile).invariantSeparatorsPath))
@@ -244,7 +246,7 @@ private fun FilesTab(nav: NavController, project: String) {
         ) else TextInputDialog(stringResource(R.string.rename), stringResource(R.string.path_hint), rel, stringResource(R.string.save),
             onConfirm = { p ->
                 val dest = File(root, p).canonicalFile
-                if (dest.path.startsWith(root.canonicalPath) && !dest.exists()) { dest.parentFile?.mkdirs(); f.renameTo(dest) }
+                if (com.pocketagent.app.util.PathSafety.isInside(dest, root, allowRoot = false) && !dest.exists()) { dest.parentFile?.mkdirs(); f.renameTo(dest) }
                 else Toast.makeText(context, R.string.invalid_name, Toast.LENGTH_SHORT).show()
                 version++; actionFor = null
             }, onDismiss = { actionFor = null })

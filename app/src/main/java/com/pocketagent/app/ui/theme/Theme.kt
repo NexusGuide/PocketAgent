@@ -1,13 +1,18 @@
+@file:OptIn(androidx.compose.ui.text.ExperimentalTextApi::class)
+
 package com.pocketagent.app.ui.theme
 
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -17,6 +22,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.pocketagent.app.R
@@ -54,7 +60,7 @@ data class Glass(
 val LocalGlass = staticCompositionLocalOf { glassFor(true, Accents.Aurora) }
 
 fun glassFor(dark: Boolean, a: Accent) = if (dark) Glass(
-    dark = true, card = Color(0x1FFFFFFF).compositeOverInk(), cardStrong = Color(0x2EFFFFFF).compositeOverInk(),
+    dark = true, card = Color(0x1FFFFFFF), cardStrong = Color(0x2EFFFFFF),
     stroke = Color(0x1AFFFFFF), divider = Color(0x14FFFFFF),
     bgTop = Color(0xFF0B0C14), bgBottom = Color(0xFF07080D),
     blobA = a.primary.copy(alpha = 0.45f), blobB = a.secondary.copy(alpha = 0.32f), blobC = a.tertiary.copy(alpha = 0.22f), accent = a,
@@ -64,9 +70,6 @@ fun glassFor(dark: Boolean, a: Accent) = if (dark) Glass(
     bgTop = Color(0xFFEEF0F8), bgBottom = Color(0xFFF7F7FB),
     blobA = a.primary.copy(alpha = 0.30f), blobB = a.secondary.copy(alpha = 0.26f), blobC = a.tertiary.copy(alpha = 0.18f), accent = a,
 )
-
-/** Translucent white over ink stays translucent (alpha kept) — helper only documents intent. */
-private fun Color.compositeOverInk(): Color = this
 
 private fun darkScheme(a: Accent) = darkColorScheme(
     primary = a.primary, onPrimary = a.onPrimary,
@@ -117,16 +120,36 @@ val VazirFamily = FontFamily(
     Font(R.font.vazirmatn_semibold, FontWeight.SemiBold), Font(R.font.vazirmatn_bold, FontWeight.Bold),
 )
 
-private fun typography(f: FontFamily, scale: Float): Typography {
-    fun st(size: Int, line: Int, w: FontWeight, ls: Double = 0.0) = TextStyle(fontFamily = f, fontSize = (size * scale).sp, lineHeight = (line * scale).sp, fontWeight = w, letterSpacing = ls.sp)
+/**
+ * Type scale. Vazirmatn's natural line height is ~1.56 em (Inter ~1.21 em), so Persian gets roomier line heights
+ * (body 1.75×, titles 1.55×, headlines 1.4×) to keep diacritics and descenders from colliding; text is centred
+ * in its line box so buttons and chips stay visually balanced.
+ */
+private fun typography(f: FontFamily, scale: Float, persian: Boolean): Typography {
+    val lhs = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None)
+    fun st(size: Int, line: Int, w: FontWeight, ls: Double = 0.0, faMul: Float = 1.75f) = TextStyle(
+        fontFamily = f, fontSize = (size * scale).sp,
+        lineHeight = (if (persian) maxOf(line.toFloat(), size * faMul) else line.toFloat()).times(scale).sp,
+        fontWeight = w, letterSpacing = (if (persian) 0.0 else ls).sp, lineHeightStyle = lhs,
+    )
     return Typography(
-        displayLarge = st(48, 56, FontWeight.Bold, -1.0), displayMedium = st(40, 48, FontWeight.Bold, -0.8), displaySmall = st(34, 42, FontWeight.Bold, -0.6),
-        headlineLarge = st(30, 38, FontWeight.Bold, -0.5), headlineMedium = st(26, 34, FontWeight.SemiBold, -0.3), headlineSmall = st(22, 30, FontWeight.SemiBold, -0.2),
-        titleLarge = st(20, 28, FontWeight.SemiBold, -0.1), titleMedium = st(16, 24, FontWeight.SemiBold), titleSmall = st(14, 20, FontWeight.SemiBold),
-        bodyLarge = st(16, 24, FontWeight.Normal), bodyMedium = st(14, 21, FontWeight.Normal), bodySmall = st(12, 17, FontWeight.Normal),
-        labelLarge = st(14, 20, FontWeight.Medium), labelMedium = st(12, 16, FontWeight.Medium), labelSmall = st(11, 14, FontWeight.Medium),
+        displayLarge = st(44, 52, FontWeight.Bold, -1.0, 1.35f), displayMedium = st(36, 44, FontWeight.Bold, -0.8, 1.35f), displaySmall = st(30, 38, FontWeight.Bold, -0.6, 1.4f),
+        headlineLarge = st(26, 34, FontWeight.Bold, -0.5, 1.4f), headlineMedium = st(23, 30, FontWeight.SemiBold, -0.3, 1.45f), headlineSmall = st(20, 28, FontWeight.SemiBold, -0.2, 1.5f),
+        titleLarge = st(18, 26, FontWeight.SemiBold, -0.1, 1.55f), titleMedium = st(15, 22, FontWeight.SemiBold, faMul = 1.6f), titleSmall = st(14, 20, FontWeight.SemiBold, faMul = 1.6f),
+        bodyLarge = st(15, 23, FontWeight.Normal), bodyMedium = st(14, 21, FontWeight.Normal), bodySmall = st(12, 17, FontWeight.Normal, faMul = 1.7f),
+        labelLarge = st(14, 20, FontWeight.Medium, faMul = 1.5f), labelMedium = st(12, 16, FontWeight.Medium, faMul = 1.5f), labelSmall = st(11, 14, FontWeight.Medium, faMul = 1.5f),
     )
 }
+
+/** Vazirmatn with Persian line height, for any style (used for Persian content shown in an English UI). */
+fun TextStyle.persian(): TextStyle {
+    val size = if (fontSize.isSp) fontSize.value else 14f
+    return copy(fontFamily = VazirFamily, letterSpacing = 0.sp, lineHeight = maxOf(if (lineHeight.isSp) lineHeight.value else 0f, size * 1.75f).sp,
+        lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None))
+}
+
+/** Style for user/model content: switches to Vazirmatn when [text] contains Persian/Arabic letters. */
+fun TextStyle.forContent(text: String): TextStyle = if (com.pocketagent.app.util.Bidi.hasRtl(text)) persian() else this
 
 val AppShapes = Shapes(
     extraSmall = RoundedCornerShape(10.dp), small = RoundedCornerShape(14.dp), medium = RoundedCornerShape(18.dp),
@@ -134,7 +157,8 @@ val AppShapes = Shapes(
 )
 
 object CodeColors {
-    var dark = true
+    /** v1.3.4 (UI-03): Compose state, so switching the theme recolors code that is already on screen. */
+    var dark by androidx.compose.runtime.mutableStateOf(true)
     val keyword get() = if (dark) Color(0xFFC6A6FF) else Color(0xFF7B1FA2)
     val string get() = if (dark) Color(0xFFA6E3A1) else Color(0xFF2E7D32)
     val comment get() = if (dark) Color(0xFF6C7086) else Color(0xFF8A8F99)
@@ -151,11 +175,15 @@ object CodeColors {
 @Composable
 fun PocketTheme(theme: String, accent: String = "aurora", fontScale: Float = 1f, content: @Composable () -> Unit) {
     val dark = when (theme) { "light" -> false; "system" -> isSystemInDarkTheme(); else -> true }
-    CodeColors.dark = dark
+    if (CodeColors.dark != dark) CodeColors.dark = dark
     val a = Accents.of(accent)
     val persian = LocalConfiguration.current.locales.get(0)?.language == "fa"
     val fam = if (persian) VazirFamily else InterFamily
     CompositionLocalProvider(LocalGlass provides glassFor(dark, a)) {
-        MaterialTheme(colorScheme = if (dark) darkScheme(a) else lightScheme(a), typography = typography(fam, fontScale.coerceIn(0.85f, 1.3f)), shapes = AppShapes, content = content)
+        val scheme = if (dark) darkScheme(a) else lightScheme(a)
+        MaterialTheme(colorScheme = scheme, typography = typography(fam, fontScale.coerceIn(0.85f, 1.3f), persian), shapes = AppShapes) {
+            // Screens draw straight on the mesh background (no Surface), so give text a readable default colour.
+            CompositionLocalProvider(LocalContentColor provides scheme.onBackground, content = content)
+        }
     }
 }
