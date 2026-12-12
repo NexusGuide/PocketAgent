@@ -129,7 +129,7 @@ dependencies {
     implementation("io.github.Rosemoe.sora-editor:language-textmate:0.23.5")
 
     testImplementation("junit:junit:4.13.2")
-    testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
+    testImplementation("com.squareup.okhttp3:mockwebserver:5.5.1")
     testImplementation("org.xerial:sqlite-jdbc:3.45.3.0")   // MigrationTest: checks Room migration SQL against exported schemas
 
     // v1.3.4 (UI-01 / TEST-01): instrumented tests (app/src/androidTest; run on a device or emulator with connectedAndroidTest)
