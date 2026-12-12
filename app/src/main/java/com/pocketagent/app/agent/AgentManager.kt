@@ -74,6 +74,8 @@ class AgentManager(
     val memory: MemoryStore,
     val checkpoints: Checkpoints,
     val indexes: IndexManager,
+    /** v1.4: the agent's to-do list per chat (todo_write), kept on disk */
+    val todos: TodoStore = TodoStore(File(context.filesDir, "todos")),
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + com.pocketagent.app.util.AppErrors.handler)
     private val jobs = java.util.concurrent.ConcurrentHashMap<Long, Job>()
@@ -102,8 +104,15 @@ class AgentManager(
     val stepNo = MutableStateFlow<Map<Long, Int>>(emptyMap())
     /** pending approvals (file changes, confirmations) for the notification actions */
     val approvals = MutableStateFlow<List<Approval>>(emptyList())
-    /** replies typed in the notification while the chat was running; inserted before the next step */
-    private val queuedReplies = java.util.concurrent.ConcurrentHashMap<Long, MutableList<String>>()
+    /**
+     * v1.4 steering: messages sent while the chat runs (composer or notification reply); injected as one user message
+     * before the next step. [steer].pending drives the "queued" bubbles.
+     */
+    val steer = SteerQueue()
+    /** v1.4: queued messages handed back to the composer after the user pressed Stop (chatId → text). */
+    val returnedDrafts = MutableStateFlow<Map<Long, String>>(emptyMap())
+    /** v1.4: ask_user questions waiting for the user (tool-message id → answer). */
+    private val questions = QuestionBroker()
     /** tasks saved for resume after the process dies */
     val activeTasks = ActiveTaskStore(File(context.filesDir, "active_tasks.json"))
     @Volatile private var resumedOnce = false
@@ -241,10 +250,95 @@ class AgentManager(
     }
 
     /** Reply typed in a notification: sent now, or queued until the running agent's next step. */
-    fun replyFromNotification(chatId: Long, text: String) {
-        val t = text.trim(); if (t.isEmpty()) return
-        if (isRunning(chatId)) queuedReplies.getOrPut(chatId) { java.util.Collections.synchronizedList(mutableListOf()) }.add(t)
-        else send(chatId, t)
+    fun replyFromNotification(chatId: Long, text: String) = steerOrSend(chatId, text)
+
+    /**
+     * v1.4: Send while the agent runs (composer or notification): the text is queued and reaches the agent before its next
+     * step (the chat shows it as a "queued" bubble). When nothing runs it is sent at once. Returns true when it was queued.
+     */
+    fun steerOrSend(chatId: Long, text: String): Boolean {
+        val t = text.trim(); if (t.isEmpty()) return false
+        synchronized(startLock) {
+            if (jobs.containsKey(chatId)) { steer.add(chatId, t); return true }
+        }
+        send(chatId, t)
+        return false
+    }
+
+    /** What the composer's Send did while the chat runs. */
+    enum class ComposerSend { SENT, QUEUED, ANSWERED }
+
+    /**
+     * v1.4 composer Send: while an ask_user card waits (and allows typing), the text is its answer; while the agent runs it
+     * is queued for the next step; otherwise it is a normal message.
+     */
+    suspend fun composerSend(chatId: Long, text: String): ComposerSend {
+        val t = text.trim()
+        if (isRunning(chatId)) {
+            val q = dao.messages(chatId).lastOrNull { it.toolName == AskUser.TOOL && it.changeStatus == "pending" }
+            if (q != null && AskUser.parse(q.toolArgs).first?.allowFreeText == true && answerQuestion(q.id, AskUserAnswer(text = t))) return ComposerSend.ANSWERED
+        }
+        return if (steerOrSend(chatId, t)) ComposerSend.QUEUED else ComposerSend.SENT
+    }
+
+    /** × on a queued bubble: the message is not sent; its text goes back to the composer. */
+    fun unqueue(chatId: Long, itemId: Long): String? = steer.remove(chatId, itemId)?.text
+
+    fun takeReturnedDraft(chatId: Long): String? {
+        var t: String? = null
+        returnedDrafts.update { m -> t = m[chatId]; m - chatId }
+        return t
+    }
+
+    // ------------------------------------------------------------------ v1.4 ask_user
+
+    /**
+     * ask_user: shows a question card (one-tap choices, optional text) in the chat and waits. Background / hidden chats get
+     * a notification ("ایجنت یک سؤال دارد"). A forgotten question expires like an approval (15 min background task,
+     * 60 min chat) and the agent is told to continue on its own judgement.
+     */
+    private suspend fun askUser(io: LoopIo, tc: ToolCall, mode: AgentMode) {
+        if (io !is ChatIo) { io.onTool(tc, AskUser.SUBAGENT_TEXT, true); return }
+        if (mode == AgentMode.ASK) { io.onTool(tc, AskUser.ASK_MODE_TEXT, true); return }
+        val (req, err) = AskUser.parse(tc.arguments)
+        if (req == null) { io.onTool(tc, "ask_user: " + (err ?: "invalid arguments"), true); return }
+        val chatId = io.chatId
+        val id = dao.insertMessage(MessageEntity(chatId = chatId, role = "tool", toolCallId = tc.id, toolName = tc.name,
+            toolArgs = tc.arguments, content = "", changeStatus = "pending"))
+        questions.open(id)
+        io.setStatus("awaiting_answer")
+        beginWait(chatId)
+        val background = dao.chat(chatId)?.background == true
+        if (!appInForeground || visibleChat.value != chatId) AgentService.notifyQuestion(context, chatId, id, req.question)
+        try {
+            when (val o = questions.await(id, com.pocketagent.app.util.ApprovalTimeout.millis(background))) {
+                is QuestionBroker.Outcome.Answered -> dao.message(id)?.let { dao.updateMessage(it.copy(content = AskUser.result(req, o.answer), changeStatus = AskUser.ANSWERED)) }
+                QuestionBroker.Outcome.TimedOut -> dao.message(id)?.let {
+                    dao.updateMessage(it.copy(content = AskUser.expired(com.pocketagent.app.util.ApprovalTimeout.minutes(background)), changeStatus = AskUser.EXPIRED, isError = true))
+                }
+            }
+        } finally {
+            endWait(chatId)
+            AgentService.cancelQuestion(context, id)
+            if (chatId in running.value) io.setStatus("thinking")
+        }
+    }
+
+    /**
+     * The user answered a question card. Returns false when the answer does not fit the question or the card is no longer
+     * waiting. When the run that asked is gone (app closed), the answer is saved and the task continues.
+     */
+    suspend fun answerQuestion(messageId: Long, answer: AskUserAnswer): Boolean {
+        val m = dao.message(messageId) ?: return false
+        if (m.changeStatus != "pending" || m.toolName != AskUser.TOOL) return false
+        val req = AskUser.parse(m.toolArgs).first ?: return false
+        val a = AskUser.validate(req, answer) ?: return false
+        if (questions.answer(messageId, a)) return true
+        // nobody waits (the process died while the card was open): store the answer as the tool result and continue
+        dao.updateMessage(m.copy(content = AskUser.result(req, a), changeStatus = AskUser.ANSWERED))
+        AgentService.cancelQuestion(context, messageId)
+        if (!isRunning(m.chatId) && dao.messages(m.chatId).lastOrNull()?.id == m.id) start(m.chatId) { runMain(m.chatId) }
+        return true
     }
 
     /** Continues a run that stopped at the step limit (same task, same history). */
@@ -608,7 +702,7 @@ class AgentManager(
                         val dir = File(root, p)
                         sb.append("\n<folder path=\"$p\">\n").append(ex.execute("list_dir", buildJsonObject { put("path", p); put("recursive", true) }.toString()).text)
                         var budget = 40_000
-                        com.pocketagent.app.util.SafeWalk.files(dir, setOf(".git", "build", "node_modules")).filter { it.length() < 20_000 && !com.pocketagent.app.util.SecretFiles.isSecret(it.name) }.take(40).forEach { f ->
+                        com.pocketagent.app.util.IgnoreRules(root).files(dir, setOf(".git", "build", "node_modules")).filter { it.length() < 20_000 && !com.pocketagent.app.util.SecretFiles.isSecret(it.name) }.take(40).forEach { f ->
                             if (budget <= 0) return@forEach
                             val t = runCatching { f.readText() }.getOrNull() ?: return@forEach
                             if (t.contains('\u0000')) return@forEach
@@ -781,7 +875,12 @@ class AgentManager(
                         pendingConnections.remove(it.id)
                         dao.updateMessage(it.copy(changeStatus = "cancelled", content = "Cancelled: the agent stopped before the connection was saved.", isError = true))
                     }
-                    dao.messages(chatId).filter { it.changeStatus == "pending" && it.content.isEmpty() && it.toolName != "request_connection" }.forEach {
+                    // v1.4: an unanswered question card ends with the run
+                    dao.messages(chatId).filter { it.changeStatus == "pending" && it.toolName == AskUser.TOOL }.forEach {
+                        questions.close(it.id); AgentService.cancelQuestion(context, it.id)
+                        dao.updateMessage(it.copy(changeStatus = AskUser.CANCELLED, content = AskUser.CANCELLED_TEXT, isError = true))
+                    }
+                    dao.messages(chatId).filter { it.changeStatus == "pending" && it.content.isEmpty() && it.toolName != "request_connection" && it.toolName != AskUser.TOOL }.forEach {
                         pendingChanges.remove(it.id)
                         dao.updateMessage(it.copy(changeStatus = "rejected", content = "Cancelled: the user stopped the agent before reviewing this change.", isError = true))
                     }
@@ -803,8 +902,20 @@ class AgentManager(
                 streaming.update { it - chatId }
                 status.update { it - chatId }
                 subagents.update { it - chatId }
+                // v1.4 steering: messages queued too late for this run are sent as the next turn, or (after Stop) go back to the composer
                 running.update { it - chatId }
-                jobs.remove(chatId)
+                // drained under the same lock steerOrSend queues under, so nothing can be queued into a finished run
+                val (leftover, queued) = synchronized(startLock) {
+                    val l = steer.leftoverAction(chatId, outcome)
+                    val q = if (l == SteerQueue.Leftover.NONE) emptyList() else steer.drain(chatId)
+                    jobs.remove(chatId)
+                    l to q
+                }
+                if (queued.isNotEmpty()) when (leftover) {
+                    SteerQueue.Leftover.SEND -> send(chatId, SteerQueue.join(queued))
+                    SteerQueue.Leftover.BACK_TO_COMPOSER -> returnedDrafts.update { m -> m + (chatId to listOfNotNull(m[chatId], SteerQueue.join(queued)).joinToString("\n\n")) }
+                    SteerQueue.Leftover.NONE -> {}
+                }
                 pump()
             }
         }
@@ -928,7 +1039,7 @@ class AgentManager(
             images = if (withImages) loadImages(m) else emptyList())
         // v1.3.4 (AGENT-07): one unreadable row no longer breaks the whole turn
         "assistant" -> LlmMessage("assistant", m.content, m.toolCallsJson?.let { runCatching { AppJson.decodeFromString(callsSer, it) }.getOrNull() } ?: emptyList())
-        "tool" -> LlmMessage("tool", m.content, toolCallId = m.toolCallId, toolName = m.toolName, isError = m.isError)
+        "tool" -> LlmMessage("tool", if (m.toolName == AskUser.TOOL) AskUser.forModel(m.content) else m.content, toolCallId = m.toolCallId, toolName = m.toolName, isError = m.isError)
         "system" -> if (com.pocketagent.app.util.StopRule.isNudge(m.content)) LlmMessage("user", m.content.removePrefix(com.pocketagent.app.util.StopRule.MARKER)) else null
         else -> null
     }
@@ -985,8 +1096,12 @@ class AgentManager(
         val top = root.listFiles()?.sortedBy { it.name }?.take(60)?.joinToString(", ") { if (it.isDirectory) it.name + "/" else it.name } ?: ""
         val modeText = when (mode) {
             AgentMode.ASK -> "MODE: ASK. Answer questions about the code. You can only use read-only tools; do not attempt to modify files."
-            AgentMode.PLAN -> "MODE: PLAN. Investigate the code with read-only tools and then produce a clear, numbered implementation plan (files to change, what to change, risks). Do NOT modify any files."
-            AgentMode.AGENT -> "MODE: AGENT. You may read and modify files, run git operations, commands and use GitHub/MCP tools to complete the task end-to-end. Prefer edit_file for small changes and write_file for new files. Always read a file before editing it. The user reviews each file change and may reject it. Push, PR creation, commands and non-GET HTTP requests may require user confirmation."
+            AgentMode.PLAN -> "MODE: PLAN. Investigate the code with read-only tools and then produce a clear, numbered implementation plan (files to change, what to change, risks). Do NOT modify any files. " +
+                "When the request is ambiguous or a decision is the user's (scope, behaviour, trade-offs, which option), ask clarifying questions with ask_user (one question per call, 2-6 short options in the user's language) BEFORE writing the plan, instead of guessing or asking in plain text. " +
+                "Put the plan's steps in todo_write (all pending) so the user sees them as a checklist."
+            AgentMode.AGENT -> "MODE: AGENT. You may read and modify files, run git operations, commands and use GitHub/MCP tools to complete the task end-to-end. Prefer edit_file for small changes and write_file for new files. Always read a file before editing it. The user reviews each file change and may reject it. Push, PR creation, commands and non-GET HTTP requests may require user confirmation. " +
+                "For multi-step tasks keep a to-do list with todo_write (full list each call, exactly one item in_progress, mark items done as you finish them); skip it for one-step requests. " +
+                "When you truly need a decision only the user can make, call ask_user (2-6 short options) instead of stopping to ask in plain text."
         }
         val sk = skills.list(root)
         val mem = memory.read("project", root).take(6000)
@@ -1029,6 +1144,8 @@ class AgentManager(
                 if (mem.isNotBlank()) { appendLine("## Project"); appendLine(com.pocketagent.app.util.Untrusted.wrap(".pocketagent/memory.md", mem)) }
             }
             if (!isSub && !chat.summary.isNullOrBlank()) { appendLine(); appendLine("# Summary of earlier conversation (compacted):"); appendLine(chat.summary) }
+            // v1.4: the live to-do list (from todo_write) is always in the context, also after compaction or a restart
+            if (!isSub && mode != AgentMode.ASK) Todos.systemSection(todos.get(chat.id)).takeIf { it.isNotEmpty() }?.let { appendLine(); appendLine(it) }
         }
     }
 
@@ -1197,8 +1314,8 @@ class AgentManager(
             if (!isSub) {
                 stepNo.update { it + (chatId to step) }
                 activeTasks.update(chatId) { it.copy(step = step, updatedAt = System.currentTimeMillis()) }
-                // replies typed in the notification while the agent worked
-                queuedReplies.remove(chatId)?.toList()?.forEach { r -> dao.insertMessage(MessageEntity(chatId = chatId, role = "user", content = r)) }
+                // v1.4 steering: messages sent from the composer / a notification while the agent worked
+                steer.drain(chatId).takeIf { it.isNotEmpty() }?.let { q -> dao.insertMessage(MessageEntity(chatId = chatId, role = "user", content = SteerQueue.join(q))) }
             }
             if (!isSub) try { compact(chatId, force = false) } catch (e: CancellationException) { throw e } catch (e: Exception) {
                 io.note("⚠ compaction failed: ${e.message}", true)
@@ -1208,7 +1325,7 @@ class AgentManager(
             val history = io.history()
             val general = isGeneral(chat.projectName)
             val routes: Map<String, McpRoute> = if (mode == AgentMode.AGENT && !general) try { mcp.agentTools() } catch (e: Exception) { emptyMap() } else emptyMap()
-            val tools = if (general) ToolSpecs.all.filter { it.name in GENERAL_TOOLS } else ToolSpecs.forMode(mode).filter { !isSub || (it.name != "spawn_subagent" && it.name != "request_connection") } + mcp.specs(routes)
+            val tools = if (general) ToolSpecs.all.filter { it.name in GENERAL_TOOLS } else ToolSpecs.forMode(mode).filter { !isSub || it.name !in ToolSpecs.NOT_FOR_SUBAGENTS } + mcp.specs(routes)
             io.setStatus("thinking")
             val gh = githubAccountFor(chat.projectName)
             val sys = if (general) generalPrompt(gh) else systemPrompt(chat, mode, isSub, history, routes.size, gh)
@@ -1216,6 +1333,8 @@ class AgentManager(
             io.onAssistant(result)
             if (result.text.isNotBlank()) lastText = result.text
             if (result.toolCalls.isEmpty()) {
+                // v1.4: a message was queued while the model wrote its answer → one more step so the agent reads it
+                if (!isSub && steer.has(chatId)) continue
                 // "Sure — I'll check the repo." is not an answer: continue once with a hidden nudge
                 if (!isSub && !general && com.pocketagent.app.util.StopRule.shouldNudge(mode == AgentMode.AGENT, false, nudged, result.text)) {
                     nudged = true
@@ -1316,8 +1435,10 @@ class AgentManager(
 
     private suspend fun executeOneUnsafe(io: LoopIo, exec: ToolExecutor, tc: ToolCall, mode: AgentMode, routes: Map<String, McpRoute>) {
         if (tc.name == "request_connection") { requestConnection(io, tc); return }
+        if (tc.name == AskUser.TOOL) { askUser(io, tc, mode); return }
+        if (tc.name == "todo_write") { todoWrite(io, tc, mode); return }
         val route = routes[tc.name]
-        if (mode != AgentMode.AGENT && tc.name !in ToolSpecs.READ_ONLY) {
+        if (route == null && !ToolSpecs.allowed(mode, tc.name) || route != null && mode != AgentMode.AGENT) {
             io.onTool(tc, "Tool '${tc.name}' is not allowed in ${mode.key} mode.", true); return
         }
         if (route != null) {
@@ -1333,6 +1454,16 @@ class AgentManager(
         }
         val out = exec.execute(tc.name, tc.arguments)
         if (out.change == null) io.onTool(tc, out.text, out.isError) else io.onChange(tc, out.change, exec)
+    }
+
+    /** v1.4 todo_write: replaces the chat's to-do list (stored per chat; the UI shows it as a progress card). */
+    private suspend fun todoWrite(io: LoopIo, tc: ToolCall, mode: AgentMode) {
+        if (io !is ChatIo) { io.onTool(tc, "Sub-agents do not keep a to-do list; report progress in your summary.", true); return }
+        if (mode == AgentMode.ASK) { io.onTool(tc, "todo_write is available in Plan and Agent modes only.", true); return }
+        val (items, err) = Todos.parse(tc.arguments)
+        if (items == null) { io.onTool(tc, "todo_write: " + (err ?: "invalid arguments"), true); return }
+        todos.put(io.chatId, items)
+        io.onTool(tc, Todos.toolResult(items), false)
     }
 
     /** Summarizes older messages into chat.summary when the context gets too long. */
@@ -1352,13 +1483,13 @@ class AgentManager(
                 when (m.role) {
                     "user" -> appendLine("USER: ${m.content.take(4000)}")
                     "assistant" -> { appendLine("ASSISTANT: ${m.content.take(4000)}"); m.toolCallsJson?.let { appendLine("  tool calls: ${it.take(1500)}") } }
-                    "tool" -> appendLine("TOOL ${m.toolName}: ${m.content.take(1500)}")
+                    "tool" -> appendLine("TOOL ${m.toolName}: ${(if (m.toolName == AskUser.TOOL) AskUser.forModel(m.content) else m.content).take(1500)}")
                 }
             }
         }.takeLast(120_000).let { SecretRedactor.redact(it, secure.allSecretValues()) }
         val res = client.complete(LlmRequest(model,
-            "You compress coding-agent conversations. Write a dense summary preserving: user goals, decisions, files touched and their current state, important code facts, open TODOs. Max ~600 words.",
-            listOf(LlmMessage("user", (chat.summary?.let { "Previous summary:\n$it\n\n" } ?: "") + "Conversation to summarize:\n$transcript")),
+            "You compress coding-agent conversations. Write a dense summary preserving: user goals, decisions, files touched and their current state, important code facts, open TODOs (and the agent's to-do list with each item's state when one is given). Max ~600 words.",
+            listOf(LlmMessage("user", Todos.compactionInput(chat.summary, transcript, todos.get(chatId)))),
             maxTokens = 2048)) { }
         dao.markCompacted(chatId, active[cut].id)
         dao.updateChat(chat.copy(summary = res.text, inputTokens = chat.inputTokens + res.inputTokens, outputTokens = chat.outputTokens + res.outputTokens))

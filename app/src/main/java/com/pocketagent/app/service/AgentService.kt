@@ -238,6 +238,25 @@ class AgentService : Service() {
         }
 
         fun cancelApproval(c: Context, a: Approval) { NotificationManagerCompat.from(c).cancel(approvalId(a)) }
+
+        private fun questionId(messageId: Long) = 5000 + (messageId % 4000).toInt()
+
+        /** v1.4 ask_user: "ایجنت یک سؤال دارد" with the question; tapping opens the chat (answered there with one tap). */
+        fun notifyQuestion(c: Context, chatId: Long, messageId: Long, question: String) {
+            if (!canNotify(c)) return
+            ensureChannels(c)
+            val id = questionId(messageId)
+            val open = PendingIntent.getActivity(c, 200_000 + id, Intent(c, MainActivity::class.java).putExtra("chatId", chatId)
+                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+            val n = NotificationCompat.Builder(c, CH_APPROVAL).setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setContentTitle(c.getString(R.string.ask_notif_title)).setContentText(question.lineSequence().firstOrNull() ?: "")
+                .setStyle(NotificationCompat.BigTextStyle().bigText(question))
+                .setPriority(NotificationCompat.PRIORITY_HIGH).setCategory(NotificationCompat.CATEGORY_REMINDER)
+                .setAutoCancel(true).setContentIntent(open).build()
+            try { NotificationManagerCompat.from(c).notify(id, n) } catch (_: SecurityException) {}
+        }
+
+        fun cancelQuestion(c: Context, messageId: Long) { runCatching { NotificationManagerCompat.from(c).cancel(questionId(messageId)) } }
     }
 }
 

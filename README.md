@@ -1,11 +1,20 @@
-# Pocket Agent (پاکت ایجنت) — v1.3.4
+# Pocket Agent (پاکت ایجنت) — v1.4.0
 
 An AI coding agent and editor for Android, modelled on Cursor. It runs on the phone, and the user brings their own API keys.
 
-- Package: `com.pocketagent.app` · versionName `1.3.4` · versionCode `9` (installs over v0.1–v1.3.3, same signing key)
+- Package: `com.pocketagent.app` · versionName `1.4.0` · versionCode `11` (installs over v0.1–v1.3.5, same signing key)
 - minSdk 26 · targetSdk/compileSdk 35 · Kotlin 1.9.24 · Jetpack Compose (BOM 2024.06.00) · Material 3
-- UI: Persian (`values-fa`, full RTL, the app's default language setting) and English (`values`, the fallback for every other system language since v1.3.4). Onboarding and Settings → Language offer a choice. A unit test keeps both string files in sync.
-- Signed APK: `releases/PocketAgent-v1.3.4.apk` (linked from the GitHub pre-release `v1.3.4`). What's new: see `CHANGELOG.md`. Security model and build: `BUILD_NOTES.md`.
+- UI: Persian (`values-fa`, full RTL, the app's default language setting) and English (`values`, the fallback for every other system language since v1.3.4). Onboarding and Settings → Language offer a choice. A unit test keeps both string files in sync; new strings are added to both files with `tools/add_strings.py` (a key / Persian / English TSV).
+- Signed APK: `releases/PocketAgent-v1.3.5.apk` is the latest published build (GitHub pre-release `v1.3.5`); v1.4.0 is not released yet. What's new: see `CHANGELOG.md`. Security model and build: `BUILD_NOTES.md`.
+
+## New in v1.4 (batch 1)
+
+| # | Feature | Details | Status |
+|---|---|---|---|
+| 1 | **To-do list (`todo_write`)** | Plan and Agent modes. The agent sends the full list each time (`items`: id, text, status pending / in_progress / done). Stored per chat in `filesDir/todos/<chatId>.json`, so it survives compaction, restarts and the process dying. The live list is part of the system prompt each step and of the compaction input. In the chat it is one compact card pinned to the top of the run that wrote it ("۳ از ۷ انجام شد" + the current item, thin progress ring and bar); tap to expand the checklist. No step row per update, so the quiet run view stays quiet. | ✅ logic / 🟡 UI on device |
+| 2 | **Questions (`ask_user`)** | Plan and Agent modes (not sub-agents). `question`, `options` (2–6), `allow_free_text` (default on), `multi_select`. The run pauses and shows a card with one-tap choice chips (a single choice answers at once) and an optional text field; the answer is the tool result and the run continues. Typing in the composer while a question waits answers it. Background or hidden chats get a notification «ایجنت یک سؤال دارد» that opens the chat. Unanswered questions expire like approvals (15 min background task / 60 min chat) and the agent is told to continue on its own judgement; Stop cancels the card. After the app was closed, answering the card continues the task. Plan mode tells the model to ask clarifying questions with `ask_user`. | ✅ logic / 🟡 UI on device |
+| 3 | **Steering from the composer** | While a run is active the composer stays usable: a Send button appears next to Stop as soon as there is text. The message is queued (same path as notification replies) and injected as one user message before the agent's next step; a queued message that arrives while the model writes its final answer gets one more step. Queued messages show as small bubbles «در صف — بعد از قدم فعلی می‌رسه» with × (back to the composer). Leftovers after the run: sent as the next turn; after Stop they go back to the composer. | ✅ queue / 🟡 UI on device |
+| 4 | **Ignore files** | `.gitignore`, `.cursorignore` and `.pocketagentignore` (gitignore syntax incl. negation, folder patterns, anchoring, `**`, nested files; `.git/info/exclude`) are honoured by the code index / `codebase_search`, `search_code`, `list_dir` (ignored folders shown as "(ignored)", ignored files counted), @folder mentions, the composer's file lists, checkpoints (ignored files are neither saved nor touched by a restore) and project export. The fixed skip lists and the secret-file filter stay. | ✅ |
 
 ## New in v1.1
 

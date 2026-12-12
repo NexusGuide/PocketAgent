@@ -323,7 +323,8 @@ class Checkpoints(private val baseDir: File) {
     fun has(chatId: Long, msgId: Long) = file(chatId, msgId).isFile
 
     /** v1.3.4: never follows symlinks (SEC-12) and never stores credential files such as .env (SEC-16). */
-    private fun eligible(root: File): Sequence<File> = com.pocketagent.app.util.SafeWalk.files(root, skipDirs)
+    /** v1.4: files ignored by .gitignore / .cursorignore / .pocketagentignore are neither saved nor touched by a restore. */
+    private fun eligible(root: File): Sequence<File> = com.pocketagent.app.util.IgnoreRules(root).files(root, skipDirs)
         .filter { it.length() <= maxFile && !com.pocketagent.app.util.SecretFiles.isSecret(it.name) }
 
     /** Returns false when the project is too large to snapshot. */
@@ -333,7 +334,7 @@ class Checkpoints(private val baseDir: File) {
     data class Result(val ok: Boolean, val totalBytes: Long, val skippedLarge: Int)
 
     fun createDetailed(root: File, chatId: Long, msgId: Long): Result {
-        val all = com.pocketagent.app.util.SafeWalk.files(root, skipDirs).filter { !com.pocketagent.app.util.SecretFiles.isSecret(it.name) }.toList()
+        val all = com.pocketagent.app.util.IgnoreRules(root).files(root, skipDirs).filter { !com.pocketagent.app.util.SecretFiles.isSecret(it.name) }.toList()
         val files = all.filter { it.length() <= maxFile }
         val skipped = all.size - files.size
         val total = files.sumOf { it.length() }
@@ -371,7 +372,7 @@ class Checkpoints(private val baseDir: File) {
         }
         eligible(root).toList().forEach { f -> if (f.relativeTo(root).invariantSeparatorsPath !in names) f.delete() }
         // remove now-empty directories (not skip dirs)
-        com.pocketagent.app.util.SafeWalk.walk(root, dirs = true) { it.name in skipDirs }.filter { it.isDirectory }.toList().asReversed()
+        com.pocketagent.app.util.IgnoreRules(root).walk(root, skipDirs, withFiles = false).filter { it.isDirectory }.toList().asReversed()
             .filter { it.list()?.isEmpty() == true }.forEach { it.delete() }
         return n
     }

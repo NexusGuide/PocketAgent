@@ -75,6 +75,8 @@ object StepLabels {
             "memory_read" -> if (fa) "خواندن حافظه" else "Read memory"
             "memory_write" -> if (fa) "ذخیره در حافظه" else "Save to memory"
             "request_connection" -> if (fa) "درخواست اتصال" else "Connection request"
+            "ask_user" -> (if (fa) "پرسش: " else "Question: ") + one(a.s("question") ?: "")
+            "todo_write" -> if (fa) "به‌روزرسانی فهرست کارها" else "Update to-dos"
             null, "" -> if (fa) "مرحله" else "Step"
             else -> if (name.contains("__")) "MCP · " + name.substringBefore("__") + ": " + name.substringAfter("__").replace('_', ' ') else name.removePrefix("🤖 ").replace('_', ' ')
         }
@@ -111,6 +113,8 @@ object StepLabels {
             "github_read_repo" -> if (fa) "در حال خواندن ریپو…" else "Reading the repository…"
             "awaiting_approval" -> if (fa) "منتظر تأیید شما…" else "Waiting for your approval…"
             "awaiting_connection" -> if (fa) "منتظر اتصال…" else "Waiting for a connection…"
+            "awaiting_answer", "ask_user" -> if (fa) "منتظر پاسخ شما…" else "Waiting for your answer…"
+            "todo_write" -> if (fa) "در حال برنامه‌ریزی…" else "Planning…"
             "subagents", "spawn_subagent" -> if (fa) "زیرایجنت‌ها در حال کارند…" else "Sub-agents working…"
             "compacting" -> if (fa) "در حال خلاصه‌سازی گفتگو…" else "Compacting the chat…"
             "waiting_network" -> if (fa) "منتظر اتصال اینترنت…" else "Waiting for connection…"
@@ -236,6 +240,12 @@ data class RunSummary(
     val maxSteps: Int?,
     /** other system notes shown under the run (checkpoint restored…) */
     val notes: List<RunMsg>,
+    /** v1.4: ask_user cards still waiting for the user's answer */
+    val questions: List<RunMsg> = emptyList(),
+    /** v1.4: the run updated the to-do list (todo_write) — the progress card is pinned to it */
+    val hasTodos: Boolean = false,
+    /** v1.4: ask_user questions of this run that were answered / expired / cancelled (one compact line each) */
+    val asked: List<RunMsg> = emptyList(),
 ) {
     enum class State { RUNNING, AWAITING, DONE, STOPPED, FAILED, MAX_STEPS }
     sealed class Step { abstract val id: Long }
@@ -255,7 +265,8 @@ data class RunSummary(
          */
         fun build(user: RunMsg?, msgs: List<RunMsg>, running: Boolean): RunSummary {
             val steps = ArrayList<Step>()
-            val pending = ArrayList<RunMsg>(); val conns = ArrayList<RunMsg>(); val notes = ArrayList<RunMsg>()
+            val pending = ArrayList<RunMsg>(); val conns = ArrayList<RunMsg>(); val notes = ArrayList<RunMsg>(); val questions = ArrayList<RunMsg>(); val asked = ArrayList<RunMsg>()
+            var hasTodos = false
             val totals = LinkedHashMap<String, FileTotal>()
             var error: String? = null; var stopped = false; var max: Int? = null; var tools = 0
             val answer = if (running) null else msgs.lastOrNull { it.role == "assistant" && it.content.isNotBlank() && !it.hasToolCalls }
@@ -264,6 +275,9 @@ data class RunSummary(
                 "assistant" -> if (m.id != answer?.id && m.content.isNotBlank()) steps += Narration(m.id, m.content.trim())
                 "tool" -> {
                     if (m.toolName == "request_connection" && m.changeStatus == "pending") { conns += m; continue }
+                    // v1.4: the to-do list has its own card (no step row per update); a waiting question is a card, not a step
+                    if (m.toolName == "todo_write") { if (!m.isError) hasTodos = true; continue }
+                    if (m.toolName == "ask_user") { if (m.changeStatus == "pending") questions += m else asked += m; continue }
                     if (m.change != null && m.changeStatus == "pending") { pending += m; continue }
                     tools++
                     steps += ToolStep(m.id, m, ok = !m.isError && m.changeStatus != "rejected")
@@ -290,7 +304,7 @@ data class RunSummary(
             val activityAfter = lastNote != null && msgs.any { it.id > lastNote.id && (it.role == "assistant" || it.role == "tool") }
             if (activityAfter) { max = null; stopped = false; error = null }
             val state = when {
-                running && (pending.isNotEmpty() || conns.isNotEmpty()) -> State.AWAITING
+                running && (pending.isNotEmpty() || conns.isNotEmpty() || questions.isNotEmpty()) -> State.AWAITING
                 running -> State.RUNNING
                 max != null && lastNote != null && StepLimit.parse(lastNote.content) != null -> State.MAX_STEPS
                 stopped -> State.STOPPED
@@ -299,7 +313,7 @@ data class RunSummary(
             }
             val start = user?.createdAt ?: msgs.firstOrNull()?.createdAt ?: 0
             val end = msgs.lastOrNull()?.createdAt ?: start
-            return RunSummary(state, steps, answer?.id, pending, conns, totals.values.toList(), tools, start, end, error, max, notes)
+            return RunSummary(state, steps, answer?.id, pending, conns, totals.values.toList(), tools, start, end, error, max, notes, questions, hasTodos, asked)
         }
     }
 }

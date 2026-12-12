@@ -151,7 +151,7 @@ private fun ChatsTab(nav: NavController, project: String) {
     }
     toDelete?.let { c ->
         ConfirmDialog(stringResource(R.string.delete_chat), c.title.ifBlank { stringResource(R.string.new_chat) }, stringResource(R.string.delete),
-            onConfirm = { app.agent.stop(c.id); scope.launch { app.db.chatDao().deleteChat(c.id); app.agent.checkpoints.deleteChat(c.id) }; toDelete = null }, onDismiss = { toDelete = null })
+            onConfirm = { app.agent.stop(c.id); scope.launch { app.db.chatDao().deleteChat(c.id); app.agent.checkpoints.deleteChat(c.id); app.agent.todos.delete(c.id) }; toDelete = null }, onDismiss = { toDelete = null })
     }
 }
 
