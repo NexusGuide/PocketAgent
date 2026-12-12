@@ -96,13 +96,13 @@ class ProjectRepo(private val context: Context, private val settings: SettingsSt
         n
     }
 
-    /** Zips the project (including .git) into the cache dir and returns the zip file. */
+    /** Zips the project (including .git; v1.4: without files ignored by .gitignore / .cursorignore / .pocketagentignore) into the cache dir. */
     suspend fun exportZip(name: String): File = withContext(Dispatchers.IO) {
         val src = safeDir(name)
         val out = File(context.cacheDir, "export").apply { mkdirs() }.let { File(it, "$name.zip") }
         ZipOutputStream(out.outputStream().buffered()).use { zos ->
             // v1.3.4 (GIT-05): symlinks are not followed (a cloned repo could point at app-private files)
-            com.pocketagent.app.util.SafeWalk.files(src).forEach { f ->
+            com.pocketagent.app.util.IgnoreRules(src).files(src).forEach { f ->
                 val rel = name + "/" + f.relativeTo(src).invariantSeparatorsPath
                 zos.putNextEntry(ZipEntry(rel))
                 f.inputStream().use { it.copyTo(zos) }
@@ -116,14 +116,14 @@ class ProjectRepo(private val context: Context, private val settings: SettingsSt
     fun listFiles(name: String, max: Int = 5000): List<String> {
         val r = dir(name)
         val skip = setOf(".git", "build", ".gradle", "node_modules", ".idea", "__pycache__", ".venv", "venv", "target")
-        return com.pocketagent.app.util.SafeWalk.files(r, skip).take(max)
+        return com.pocketagent.app.util.IgnoreRules(r).files(r, skip).take(max)
             .map { it.relativeTo(r).invariantSeparatorsPath }.toList()
     }
 
     fun listDirs(name: String, max: Int = 2000): List<String> {
         val r = dir(name)
         val skip = setOf(".git", "build", ".gradle", "node_modules", ".idea", "__pycache__", ".venv", "venv", "target")
-        return com.pocketagent.app.util.SafeWalk.walk(r, dirs = true) { it.name in skip }.filter { it.isDirectory }.take(max)
+        return com.pocketagent.app.util.IgnoreRules(r).walk(r, skip, withFiles = false).filter { it.isDirectory }.take(max)
             .map { it.relativeTo(r).invariantSeparatorsPath }.toList()
     }
 }

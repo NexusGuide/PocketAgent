@@ -94,6 +94,12 @@ fun ChatScreen(nav: NavController, chatId: Long) {
     val providers by app.secure.providers.collectAsStateWithLifecycle()
     val selections by app.agent.pendingSelection.collectAsStateWithLifecycle()
     val isRunning = chatId in running
+    // v1.4: to-do list (todo_write), queued steering messages
+    val todoMap by app.agent.todos.lists.collectAsStateWithLifecycle()
+    LaunchedEffect(chatId) { withContext(Dispatchers.IO) { app.agent.todos.get(chatId) } }
+    val todoItems = todoMap[chatId].orEmpty()
+    val queuedMap by app.agent.steer.pending.collectAsStateWithLifecycle()
+    val queued = queuedMap[chatId].orEmpty()
     val streamText = streamingMap[chatId]
     val agentStatus = statusMap[chatId]
     val subs = subMap[chatId].orEmpty()
@@ -119,6 +125,9 @@ fun ChatScreen(nav: NavController, chatId: Long) {
     val visible = remember(messages) { messages.filter { !(it.role == "assistant" && it.content.isBlank()) } }
     val byId = remember(visible) { visible.associateBy { it.id } }
     val segments = remember(visible) { ChatTimeline.segments(visible.map { it.toRunMsg() }) }
+    // v1.4: the to-do card is pinned to the run that last wrote the list
+    val todoSegKey = remember(segments) { segments.lastOrNull { it is ChatTimeline.Run && it.msgs.any { m -> m.toolName == "todo_write" && !m.isError } }?.key }
+    val pendingQuestion = remember(visible) { visible.lastOrNull { it.toolName == com.pocketagent.app.agent.AskUser.TOOL && it.changeStatus == "pending" } }
     // v1.3.2: a Termux problem shows only as a compact banner under the run whose command (from THIS chat) failed
     val termuxBanner by app.exec.banner.collectAsStateWithLifecycle()
     val bannerAnchor = remember(segments) {
@@ -129,11 +138,21 @@ fun ChatScreen(nav: NavController, chatId: Long) {
     val s by app.settings.state.collectAsStateWithLifecycle()
     // v1.3.2: also follows the working row and the keyboard opening
     val imeBottom = WindowInsets.ime.getBottom(androidx.compose.ui.platform.LocalDensity.current)
-    LaunchedEffect(segments.size, visible.size, streamText?.length, agentStatus, subs.size, isRunning, imeBottom > 0) {
-        val last = com.pocketagent.app.util.WorkingRow.lastIndex(segments.size, isRunning, visible.isEmpty() && !isRunning)
+    LaunchedEffect(segments.size, visible.size, streamText?.length, agentStatus, subs.size, isRunning, imeBottom > 0, queued.size) {
+        val last = com.pocketagent.app.util.WorkingRow.lastIndex(segments.size, isRunning, visible.isEmpty() && !isRunning) + queued.size
         if (last >= 0) { if (streamText != null) listState.scrollToItem(last) else listState.animateScrollToItem(last) }
     }
     val provider = providers.firstOrNull { it.id == c?.providerId }
+    // v1.4: after Stop, messages that were still queued come back into the composer
+    val returned by app.agent.returnedDrafts.collectAsStateWithLifecycle()
+    val returnedMsg = stringResource(R.string.steer_returned)
+    LaunchedEffect(returned[chatId]) {
+        app.agent.takeReturnedDraft(chatId)?.let { t ->
+            val nt = if (input.text.isBlank()) t else input.text.trimEnd() + "\n" + t
+            input = TextFieldValue(nt, TextRange(nt.length))
+            Toast.makeText(context, returnedMsg, Toast.LENGTH_SHORT).show()
+        }
+    }
 
     val general = project?.let { AgentManager.isGeneral(it) } == true
     // Persian chat in an English UI: the composer hint follows the conversation's language
@@ -236,7 +255,8 @@ fun ChatScreen(nav: NavController, chatId: Long) {
                                         if (last) waitMap[chatId]?.first ?: 0L else 0L, if (liveNow) waitMap[chatId]?.second else null), s.stepDetails,
                                     onContinue = if (last && StepLimit.canContinue(seg.msgs, isRunning)) ({ app.agent.continueRun(chatId) }) else null,
                                     answer = { m -> msgRow(m) },
-                                    onRetry = if (last && !isRunning) ({ app.agent.continueRun(chatId) }) else null)
+                                    onRetry = if (last && !isRunning) ({ app.agent.continueRun(chatId) }) else null,
+                                    todoCard = if (seg.key == todoSegKey && todoItems.isNotEmpty()) ({ TodoProgressCard(chatId, todoItems, liveNow) }) else null)
                                 if (liveNow && subs.isNotEmpty()) SubagentsCard(chatId, subs)
                                 if (bannerAnchor >= 0 && seg === segments.getOrNull(bannerAnchor))
                                     com.pocketagent.app.termux.TermuxBanner.visible(termuxBanner, chatId, general, true)?.let { iss ->
@@ -249,6 +269,12 @@ fun ChatScreen(nav: NavController, chatId: Long) {
                 // v1.3.2: persistent working row while the run is active (state-driven; hidden only when the run ends/stops)
                 if (com.pocketagent.app.util.WorkingRow.visible(isRunning)) item(key = "working-row") {
                     WorkingRowView(agentStatus, visible.lastOrNull { it.role == "user" }?.createdAt)
+                }
+                // v1.4 steering: messages waiting for the agent's next step
+                items(queued, key = { "queued-" + it.id }) { q ->
+                    QueuedBubble(q) {
+                        app.agent.unqueue(chatId, q.id)?.let { t -> val nt = if (input.text.isBlank()) t else input.text.trimEnd() + "\n" + t; input = TextFieldValue(nt, TextRange(nt.length)) }
+                    }
                 }
             }
             // editor selection chip (attachments live inside the composer)
@@ -280,17 +306,25 @@ fun ChatScreen(nav: NavController, chatId: Long) {
             if (!general && isRunning && !s.bgTipDismissed) BackgroundTipCard(Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
             if (selecting) SelectionActions(enabled = selectedIds.isNotEmpty(), onCopy = { copyText(selectedText()); exitSelection() }, onShare = { shareText(selectedText()) })
             else Composer(
-                input = input, onInput = { input = it }, general = general, isRunning = isRunning, canSend = atts.canSend(input.text) && providers.isNotEmpty(),
+                input = input, onInput = { input = it }, general = general, isRunning = isRunning,
+                canSend = (if (isRunning) input.text.isNotBlank() else atts.canSend(input.text)) && providers.isNotEmpty(),
                 preparing = atts.preparing, attachments = atts, voice = voice,
                 providerLabel = provider?.name ?: stringResource(R.string.no_provider), providerBrand = brandIcon(provider?.type), model = c?.model ?: "",
                 mode = c?.mode ?: "agent", onModel = { showModelPicker = true },
                 onMode = { m -> c?.let { scope.launch { dao.updateChat(it.copy(mode = m)) } } },
                 onMention = { val t = input.text + (if (input.text.isEmpty() || input.text.endsWith(" ")) "@" else " @"); input = TextFieldValue(t, TextRange(t.length)) },
                 onStop = { app.agent.stop(chatId) },
-                placeholder = faPlaceholder,
+                placeholder = when {
+                    isRunning && pendingQuestion != null -> stringResource(R.string.ask_composer_hint)
+                    isRunning -> stringResource(R.string.composer_steer_hint)
+                    else -> faPlaceholder
+                },
                 onSend = {
                     val t = input.text.trim()
-                    if (atts.canSend(t)) {
+                    // v1.4: while the agent runs, Send answers a waiting question or queues the text for the next step (Stop is separate)
+                    if (isRunning) {
+                        if (t.isNotEmpty()) { voice.cancel(); input = TextFieldValue(""); scope.launch { app.agent.composerSend(chatId, t) } }
+                    } else if (atts.canSend(t)) {
                         voice.cancel()
                         app.agent.send(chatId, t, atts.takeReady(), selection); input = TextFieldValue("")
                     }
@@ -437,6 +471,7 @@ private fun statusLabel(s: String?): String = when (s) {
     null, "thinking" -> stringResource(R.string.status_thinking)
     "awaiting_approval" -> stringResource(R.string.status_awaiting)
     "awaiting_connection" -> stringResource(R.string.status_awaiting_connection)
+    "awaiting_answer" -> stringResource(R.string.status_awaiting_answer)
     "compacting" -> stringResource(R.string.status_compacting)
     "waiting_network" -> stringResource(R.string.status_waiting_network)
     "retrying" -> stringResource(R.string.status_retrying)
@@ -622,8 +657,23 @@ private fun Composer(
             }
             Spacer(Modifier.weight(1f))
             if (!isRunning) { VoiceMicButton(voice) { input.text }; Spacer(Modifier.width(4.dp)) }
+            // v1.4 steering: while the agent runs, a Send (queue) button appears next to Stop as soon as there is text
+            androidx.compose.animation.AnimatedVisibility(isRunning && canSend) {
+                Row { QueueSendButton(onSend); Spacer(Modifier.width(6.dp)) }
+            }
             SendButton(enabled = canSend, running = isRunning, waiting = preparing && !isRunning, onStop = onStop, onSend = onSend)
         }
+    }
+}
+
+/** v1.4: send while the agent runs — the message is queued for the next step. */
+@Composable
+private fun QueueSendButton(onSend: () -> Unit) {
+    val g = LocalGlass.current
+    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
+    Box(Modifier.size(38.dp).clip(CircleShape).background(Brush.linearGradient(listOf(g.accent.primary, g.accent.secondary)))
+        .clickable { haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove); onSend() }, contentAlignment = Alignment.Center) {
+        Icon(painterResource(R.drawable.ic_line_arrow_up), stringResource(R.string.queue_send), tint = Color.White, modifier = Modifier.size(19.dp))
     }
 }
 

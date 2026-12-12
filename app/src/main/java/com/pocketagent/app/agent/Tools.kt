@@ -105,7 +105,56 @@ object ToolSpecs {
             schema(listOf("task")) { str("task", "Complete, self-contained task description for THIS part only, starting with the part's name"); str("title", "Short title of this part shown to the user (2-5 words, in the user's language), e.g. \"UI + build\""); str("mode", "ask | plan | agent (default: same as yours; never more permissive)") }),
     )
 
-    fun forMode(mode: AgentMode) = if (mode == AgentMode.AGENT) all else all.filter { it.name in READ_ONLY }
+    /** v1.4: tools that only talk to the user / the chat's state; Plan and Agent modes (never Ask, never sub-agents). */
+    val INTERACTIVE = setOf("todo_write", "ask_user")
+    /** Tools sub-agents never get (they have no chat of their own to show cards in). */
+    val NOT_FOR_SUBAGENTS = setOf("spawn_subagent", "request_connection") + INTERACTIVE
+
+    val interactive: List<ToolSpec> = listOf(
+        ToolSpec("todo_write", "Create or update your to-do list for this task (shown to the user as a compact progress card). Each call REPLACES the whole list: always send every item with its current status. Use it for multi-step work (3+ steps): add the steps at the start, keep exactly one item in_progress, mark an item done as soon as it is finished, add items you discover. Skip it for trivial one-step requests. Item text: short, in the user's language.",
+            buildJsonObject {
+                put("type", "object")
+                putJsonObject("properties") {
+                    putJsonObject("items") {
+                        put("type", "array"); put("description", "The FULL list, in order (max 30)")
+                        putJsonObject("items") {
+                            put("type", "object")
+                            putJsonObject("properties") {
+                                str("id", "Stable id, e.g. \"1\", \"2\" (keep ids when updating)")
+                                str("text", "Short step description (user's language)")
+                                putJsonObject("status") { put("type", "string"); putJsonArray("enum") { add("pending"); add("in_progress"); add("done") } }
+                            }
+                            putJsonArray("required") { add("id"); add("text"); add("status") }
+                        }
+                    }
+                }
+                putJsonArray("required") { add("items") }
+            }),
+        ToolSpec("ask_user", "Ask the user a question and wait for the answer (the run pauses; the user taps a choice, may also type text). Use it for clarifying questions or decisions only the user can make (requirements, trade-offs, which option); do not use it for permission to run tools (the app asks for approvals itself) or for questions you can answer by reading the code. One question per call, 2-6 short options in the user's language.",
+            buildJsonObject {
+                put("type", "object")
+                putJsonObject("properties") {
+                    str("question", "The question, short and specific, in the user's language")
+                    putJsonObject("options") { put("type", "array"); put("description", "2-6 short answer choices (each under 80 chars)"); putJsonObject("items") { put("type", "string") } }
+                    bool("allow_free_text", "Let the user type their own answer too (default true)")
+                    bool("multi_select", "Allow choosing several options (default false)")
+                }
+                putJsonArray("required") { add("question"); add("options") }
+            }),
+    )
+
+    fun forMode(mode: AgentMode) = when (mode) {
+        AgentMode.AGENT -> all + interactive
+        AgentMode.PLAN -> all.filter { it.name in READ_ONLY } + interactive
+        AgentMode.ASK -> all.filter { it.name in READ_ONLY }
+    }
+
+    /** Whether [mode] may run [name] (built-in tools; MCP tools are Agent-only and checked by the caller). */
+    fun allowed(mode: AgentMode, name: String): Boolean = when (mode) {
+        AgentMode.AGENT -> true
+        AgentMode.PLAN -> name in READ_ONLY || name in INTERACTIVE
+        AgentMode.ASK -> name in READ_ONLY
+    }
 }
 
 const val NOT_CONNECTED = "GitHub is not connected for this project. Call request_connection with kind=github so the user can sign in, then retry. (Reading a PUBLIC repository needs no sign-in: use github_read_repo with owner/name.)"
@@ -395,21 +444,28 @@ class ToolExecutor(
 
     private val skipDirs = setOf(".git", "build", ".gradle", "node_modules", ".idea", "__pycache__")
 
+    /** v1.4: .gitignore / .cursorignore / .pocketagentignore of the project (fresh per call: the files can change). */
+    private fun ignores() = com.pocketagent.app.util.IgnoreRules(root.canonicalFile)
+
     private fun listDir(dir: File, recursive: Boolean): String {
         if (!dir.isDirectory) return "Not a directory: ${rel(dir)}"
-        val sb = StringBuilder(); var count = 0
+        val ig = ignores()
+        if (ig.isIgnored(dir)) return "${rel(dir)} is ignored by the project's ignore files (.gitignore / .cursorignore / .pocketagentignore)."
+        val sb = StringBuilder(); var count = 0; var hidden = 0
         fun walk(d: File, depth: Int) {
             val kids = d.listFiles()?.sortedWith(compareBy({ !it.isDirectory }, { it.name.lowercase() })) ?: return
             for (k in kids) {
                 if (count >= 400) return
                 if (com.pocketagent.app.util.SafeWalk.isLink(k)) { sb.append("  ".repeat(depth)).append(k.name).append(" -> (symlink, not followed)\n"); count++; continue }
                 if (k.isDirectory && k.name in skipDirs) { sb.append("  ".repeat(depth)).append(k.name).append("/ (skipped)\n"); continue }
+                if (ig.isIgnored(k)) { if (k.isDirectory) sb.append("  ".repeat(depth)).append(k.name).append("/ (ignored)\n") else hidden++; continue }
                 sb.append("  ".repeat(depth)).append(k.name).append(if (k.isDirectory) "/" else "  (${k.length()} B)").append('\n'); count++
                 if (recursive && k.isDirectory && depth < 4) walk(k, depth + 1)
             }
         }
         walk(dir, 0)
         if (count >= 400) sb.append("...[truncated]\n")
+        if (hidden > 0) sb.append("($hidden ignored file${if (hidden == 1) "" else "s"} not shown — .gitignore / .cursorignore / .pocketagentignore)\n")
         return sb.toString().ifBlank { "(empty)" }
     }
 
@@ -443,7 +499,7 @@ class ToolExecutor(
             com.pocketagent.app.util.RegexGuard.withTimeLimit { deadline ->
                 val out = StringBuilder(); var hits = 0; var stopped = false
                 // v1.3.4 (SEC-12): symlinks are never followed (a repo can link to app-private files)
-                for (f in com.pocketagent.app.util.SafeWalk.files(base, skipDirs)) {
+                for (f in ignores().files(base, skipDirs)) {
                     if (hits >= 200) break
                     if (System.currentTimeMillis() > deadline) { stopped = true; break }
                     if (f.length() >= 1_000_000) continue

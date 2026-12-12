@@ -169,3 +169,10 @@ java -jar $BT/lib/apksigner.jar verify --verbose --print-certs dist/PocketAgent-
 - `GitHubApi(token: String?, base, anonymousFallback)`: GET 401 → retried once without Authorization (`anonymous`, `tokenRejected`); POST never. `GitService.readWithFallback` does the same for clone/fetch/pull (`isAuthFailure`).
 - GitHub OAuth App limits to remember: max 10 tokens per user/app/scope (oldest revoked), OAuth App tokens never expire and have no refresh token (refresh only applies to GitHub Apps with expiring tokens).
 - Kotlin/JUnit gotcha: a `@Test fun x() = runBlocking { … }` whose last expression is not Unit is rejected by JUnit ("should be void") → use `runBlocking<Unit>`.
+
+## v1.4.0 batch 1 notes (2026-12-12)
+- versionCode 11 / 1.4.0, branch `v1.4/batch1` in /workspace/work/PocketAgent (local commit only). No Room schema change; to-do lists in `filesDir/todos/<chatId>.json`.
+- Sandbox setup this time: `~/.gradle/gradle.properties` (not in the repo) holds `android.aapt2FromMavenOverride=/workspace/tools/arm-sdk-tools/build-tools/aapt2`, the 127.0.0.1:3128 proxy (`systemProp.http(s).proxyHost/Port`), `org.gradle.workers.max=2`, `org.gradle.daemon=false`, `pa.testProxy=127.0.0.1:3128`. `platforms;android-35` installed with sdkmanager through the local proxy (build-tools stay 34.0.0 + arm64 aapt2). Gradle cache was cold (~5 min first build).
+- Build: `nohup setsid /workspace/tools/build.sh testReleaseUnitTest lintRelease assembleRelease &` (status in /tmp/gbuild.status). APK signed with the throwaway key in `keystore/` (not the release key).
+- Strings: `python3 tools/add_strings.py rows.tsv` (key<TAB>fa<TAB>en) writes both `values-fa/strings.xml` and `values/strings.xml`.
+- New code: `agent/Todos.kt` (TodoItem, Todos, TodoStore), `agent/AskUser.kt` (AskUser, QuestionBroker), `agent/SteerQueue.kt`, `util/IgnoreRules.kt` (own gitignore matcher; JGit's IgnoreNode not used), `ui/components/AgentCards.kt` (TodoProgressCard, AskUserCard, AskedLine, QueuedBubble, FlowRowCompat). Tests: `V14Batch1Test`.

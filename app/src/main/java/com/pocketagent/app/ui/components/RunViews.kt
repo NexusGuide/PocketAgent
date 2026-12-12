@@ -74,18 +74,23 @@ class LiveRun(val running: Boolean, val status: String?, val streamText: String?
 fun RunBlock(
     key: Any, user: MessageEntity?, run: RunSummary, byId: Map<Long, MessageEntity>, live: LiveRun, detailsDefault: Boolean,
     onContinue: (() -> Unit)?, answer: @Composable (MessageEntity) -> Unit, onRetry: (() -> Unit)? = null,
+    /** v1.4: the to-do progress card pinned at the top of the run that wrote the list */
+    todoCard: (@Composable () -> Unit)? = null,
 ) {
     val lang = uiLang()
     var expanded by rememberSaveable(key) { mutableStateOf(detailsDefault && live.running) }
     LaunchedEffect(detailsDefault) { if (detailsDefault && live.running) expanded = true }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        val plainStreaming = live.running && run.steps.isEmpty() && run.pending.isEmpty()
+        todoCard?.invoke()
+        val plainStreaming = live.running && run.steps.isEmpty() && run.pending.isEmpty() && run.questions.isEmpty() && run.asked.isEmpty()
         if (run.hasActivity && !(plainStreaming && !live.streamText.isNullOrEmpty())) {
             RunStatusLine(run, live, lang, expanded) { expanded = !expanded }
             AnimatedVisibility(expanded) { RunPanel(user, run, byId, live, lang, detailsDefault) }
         }
         if (plainStreaming && !live.streamText.isNullOrEmpty()) MarkdownText(live.streamText)
         run.connections.forEach { m -> byId[m.id]?.let { ConnectionCard(it) } }
+        run.asked.forEach { m -> byId[m.id]?.let { AskedLine(it) } }
+        run.questions.forEach { m -> byId[m.id]?.let { AskUserCard(it) } }
         if (run.pending.isNotEmpty()) ApprovalCard(run.pending.mapNotNull { byId[it.id] })
         if (run.state == RunSummary.State.MAX_STEPS) MaxStepsCard(run.maxSteps ?: 0, onContinue)
         if (run.state == RunSummary.State.FAILED && com.pocketagent.app.util.NetFail.isNet(run.error)) NetFailCard(com.pocketagent.app.util.NetFail.raw(run.error!!), onRetry)
@@ -121,7 +126,10 @@ private fun RunStatusLine(run: RunSummary, live: LiveRun, lang: UiLang, expanded
     val dur = StepLabels.elapsed((run.durationMs(now) - waited).coerceAtLeast(0), lang)
     val steps = StepLabels.steps(run.toolSteps, lang)
     val (text, color) = when (run.state) {
-        RunSummary.State.RUNNING, RunSummary.State.AWAITING -> StepLabels.action(if (run.state == RunSummary.State.AWAITING) "awaiting_approval" else live.status, lang) to cs.onSurface
+        RunSummary.State.RUNNING, RunSummary.State.AWAITING -> StepLabels.action(when {
+            run.state != RunSummary.State.AWAITING -> live.status
+            run.questions.isNotEmpty() && run.pending.isEmpty() -> "awaiting_answer"
+            else -> "awaiting_approval" }, lang) to cs.onSurface
         RunSummary.State.DONE -> stringResource(R.string.run_done) + " · " + steps to cs.onSurfaceVariant
         RunSummary.State.STOPPED -> stringResource(R.string.run_stopped) + " · " + steps to cs.onSurfaceVariant
         RunSummary.State.FAILED -> stringResource(R.string.run_failed_short) + " · " + steps to cs.error

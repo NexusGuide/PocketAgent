@@ -735,4 +735,23 @@
     <string name="gh_dead_device">ورود گیت‌هاب @%1$s منقضی یا لغو شده — دوباره با مرورگر وارد شوید.</string>
     <string name="gh_dead_token">گیت‌هاب توکن ذخیره‌شدهٔ @%1$s را دیگر نمی‌پذیرد (منقضی یا لغو شده) — دوباره با مرورگر وارد شوید یا توکن تازه بگذارید.</string>
     <string name="gh_public_still_readable">خواندن مخزن‌های عمومی بدون ورود هم کار می‌کند؛ ورود فقط برای push، PR و مخزن‌های خصوصی لازم است.</string>
+    <string name="todo_progress">%1$s از %2$s انجام شد</string>
+    <string name="todo_expand">نمایش فهرست کارها</string>
+    <string name="todo_collapse">بستن فهرست کارها</string>
+    <string name="ask_title">ایجنت یک سؤال دارد</string>
+    <string name="ask_notif_title">ایجنت یک سؤال دارد</string>
+    <string name="ask_free_hint">یا پاسخ خودتان را بنویسید…</string>
+    <string name="ask_send">ارسال پاسخ</string>
+    <string name="ask_multi_hint">می‌توانید چند گزینه را انتخاب کنید</string>
+    <string name="ask_answered">پاسخ شما: %1$s</string>
+    <string name="ask_expired">بی‌پاسخ ماند — ایجنت با برداشت خودش ادامه داد</string>
+    <string name="ask_cancelled">اجرا پیش از پاسخ شما متوقف شد</string>
+    <string name="ask_invalid">این پاسخ دیگر پذیرفته نمی‌شود</string>
+    <string name="ask_composer_hint">پاسخ را بنویسید یا یک گزینه را بزنید…</string>
+    <string name="queued_label">در صف — بعد از قدم فعلی می‌رسه</string>
+    <string name="queued_remove">حذف از صف</string>
+    <string name="queue_send">ارسال به ایجنت در حال کار</string>
+    <string name="composer_steer_hint">پیام بعدی برای ایجنت…</string>
+    <string name="steer_returned">پیام‌های در صف به کادر نوشتن برگشتند</string>
+    <string name="status_awaiting_answer">منتظر پاسخ شما</string>
 </resources>

@@ -735,4 +735,23 @@
     <string name="gh_dead_device">Your GitHub sign-in for @%1$s has expired or was revoked — sign in again with the browser.</string>
     <string name="gh_dead_token">GitHub no longer accepts the saved token of @%1$s (expired or revoked) — sign in again with the browser or paste a new token.</string>
     <string name="gh_public_still_readable">Public repositories can still be read without signing in; sign-in is only needed for push, pull requests and private repositories.</string>
+    <string name="todo_progress">%1$s of %2$s done</string>
+    <string name="todo_expand">Show the to-do list</string>
+    <string name="todo_collapse">Hide the to-do list</string>
+    <string name="ask_title">The agent has a question</string>
+    <string name="ask_notif_title">The agent has a question</string>
+    <string name="ask_free_hint">Or type your own answer…</string>
+    <string name="ask_send">Send answer</string>
+    <string name="ask_multi_hint">You can pick more than one</string>
+    <string name="ask_answered">Your answer: %1$s</string>
+    <string name="ask_expired">No answer — the agent went on with its best judgement</string>
+    <string name="ask_cancelled">The run stopped before you answered</string>
+    <string name="ask_invalid">This answer can’t be accepted any more</string>
+    <string name="ask_composer_hint">Type your answer or tap a choice…</string>
+    <string name="queued_label">Queued — delivered after the current step</string>
+    <string name="queued_remove">Remove from queue</string>
+    <string name="queue_send">Send to the working agent</string>
+    <string name="composer_steer_hint">Message the agent while it works…</string>
+    <string name="steer_returned">Queued messages are back in the composer</string>
+    <string name="status_awaiting_answer">Waiting for your answer</string>
 </resources>
