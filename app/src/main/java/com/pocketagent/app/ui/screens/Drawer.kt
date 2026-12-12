@@ -103,7 +103,15 @@ private fun DrawerBody(nav: NavController, drawer: DrawerState, currentChatId: L
     val cs = MaterialTheme.colorScheme
     var query by remember { mutableStateOf("") }
     val chats by dao.chatsFor(AgentManager.GENERAL).collectAsStateWithLifecycle(emptyList())
-    val found by remember(query) { if (query.isBlank()) kotlinx.coroutines.flow.flowOf(emptyList<ChatEntity>()) else dao.searchChats(AgentManager.GENERAL, AppDatabase.likePattern(query.trim())) }
+    // v1.4 batch 2: message text through the FTS4 index (titles still by LIKE); symbols-only queries fall back to LIKE
+    val found by remember(query) {
+        val match = com.pocketagent.app.agent.SessionSearch.ftsQuery(query)
+        when {
+            query.isBlank() -> kotlinx.coroutines.flow.flowOf(emptyList<ChatEntity>())
+            match == null -> dao.searchChats(AgentManager.GENERAL, AppDatabase.likePattern(query.trim()))
+            else -> dao.searchChatsFts(AgentManager.GENERAL, AppDatabase.likePattern(query.trim()), match)
+        }
+    }
         .collectAsStateWithLifecycle(emptyList())
     var renaming by remember { mutableStateOf<ChatEntity?>(null) }
     var moving by remember { mutableStateOf<ChatEntity?>(null) }

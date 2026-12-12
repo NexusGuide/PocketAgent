@@ -66,6 +66,8 @@ data class Settings(
     val editorWrap: Boolean = false,
     // v1.3.3: approval policy (Settings → Permissions); replaces autoApprove / autoApproveCommands / autoApproveReadOnly
     val permMode: String = "auto",           // auto | ask | full
+    // v1.4 batch 2: «تأیید قبل از ذخیرهٔ مهارت» — off: skill_create / skill_patch save without a card; on: card in every mode
+    val askBeforeSkills: Boolean = false,
     val permAuto: Set<String> = com.pocketagent.app.util.PermPolicy.encode(com.pocketagent.app.util.PermPolicy.DEFAULT_AUTO), // v1.2 hotfix: commands that only read (checked locally) run without asking // v1.2 hotfix: projects whose commands run without asking ("always for this project")
 )
 
@@ -135,6 +137,7 @@ class SettingsStore(context: Context) {
         fimAutocomplete = prefs.getBoolean("fimAutocomplete", true),
         editorWrap = prefs.getBoolean("editorWrap", false),
         permMode = prefs.getString("permMode", "auto")!!,
+        askBeforeSkills = prefs.getBoolean("askBeforeSkills", false),
         permAuto = prefs.getStringSet("permAuto", null)?.toSet() ?: com.pocketagent.app.util.PermPolicy.encode(com.pocketagent.app.util.PermPolicy.DEFAULT_AUTO),
     )
 
@@ -188,6 +191,7 @@ class SettingsStore(context: Context) {
             .putBoolean("fimAutocomplete", n.fimAutocomplete)
             .putBoolean("editorWrap", n.editorWrap)
             .putString("permMode", n.permMode)
+            .putBoolean("askBeforeSkills", n.askBeforeSkills)
             .putStringSet("permAuto", n.permAuto)
             .apply()
         _state.value = n

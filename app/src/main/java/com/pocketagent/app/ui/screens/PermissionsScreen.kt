@@ -93,6 +93,13 @@ fun PermissionsScreen(nav: NavController) {
                 }
                 Text(stringResource(R.string.perm_always_ask_note), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
             }
+            // v1.4 batch 2: agent-written skills (independent of the mode above; default off)
+            SectionLabel(stringResource(R.string.perm_skills_title))
+            GlassCard(Modifier.fillMaxWidth()) {
+                SwitchRow(stringResource(R.string.perm_ask_skills), stringResource(R.string.perm_ask_skills_desc), s.askBeforeSkills) { v ->
+                    app.settings.update { it.copy(askBeforeSkills = v) }
+                }
+            }
             Text(stringResource(R.string.perm_undo_note), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
             Spacer(Modifier.height(24.dp))
         }

@@ -168,11 +168,15 @@ object Markdown {
     }
 }
 
-/** @-mentions in chat input: @file:path @folder:path @web:url @docs:url @git @diff @codebase @selection */
+/**
+ * @-mentions in chat input: @file:path @folder:path @web:url @docs:url @git @diff @codebase @selection, and (v1.4 batch 2)
+ * @terminal @branch @chat:id @rule:name
+ */
 object Mentions {
     data class Mention(val kind: String, val arg: String?, val raw: String)
-    val kinds = listOf("file", "folder", "codebase", "git", "web", "docs", "selection")
-    private val re = Regex("(?<![\\w@])@(file|folder|web|docs|git|diff|codebase|selection)(?::(\\S+))?")
+    val kinds = listOf("file", "folder", "codebase", "git", "web", "docs", "selection", "terminal", "branch", "chat", "rule")
+    const val KIND_ALT = "file|folder|web|docs|git|diff|codebase|selection|terminal|branch|chat|rule"
+    private val re = Regex("(?<![\\w@])@($KIND_ALT)(?::(\\S+))?(?![\\w-])")
 
     fun parse(text: String): List<Mention> = re.findAll(text).map { m ->
         val k = if (m.groupValues[1] == "diff") "git" else m.groupValues[1]

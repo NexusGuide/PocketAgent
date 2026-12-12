@@ -99,14 +99,34 @@ private fun ChatsTab(nav: NavController, project: String) {
     val app = PocketAgentApp.instance
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val chats by app.db.chatDao().chatsFor(project).collectAsStateWithLifecycle(emptyList())
+    val allChats by app.db.chatDao().chatsFor(project).collectAsStateWithLifecycle(emptyList())
     val running by app.agent.running.collectAsStateWithLifecycle()
+    // v1.4 batch 2: search box — chat titles (LIKE) + message text (FTS4 session search), with the best snippet per chat
+    var query by rememberSaveable { mutableStateOf("") }
+    val match = remember(query) { com.pocketagent.app.agent.SessionSearch.ftsQuery(query) }
+    val found by remember(query, match) {
+        when {
+            query.isBlank() -> kotlinx.coroutines.flow.flowOf(null)
+            match == null -> app.db.chatDao().searchChats(project, com.pocketagent.app.data.AppDatabase.likePattern(query.trim()))
+            else -> app.db.chatDao().searchChatsFts(project, com.pocketagent.app.data.AppDatabase.likePattern(query.trim()), match)
+        }
+    }.collectAsStateWithLifecycle(null)
+    val hits by remember(match) { if (match == null) kotlinx.coroutines.flow.flowOf(emptyList()) else app.db.chatDao().searchSessionsFlow(match, project, -1L, 200) }
+        .collectAsStateWithLifecycle(emptyList())
+    val snippetOf = remember(hits) { hits.groupBy { it.chatId }.mapValues { it.value.first().snippet } }
+    val chats = found ?: allChats
     var toDelete by remember { mutableStateOf<ChatEntity?>(null) }
     var toRename by remember { mutableStateOf<ChatEntity?>(null) }
     var bgTask by remember { mutableStateOf(false) }
     Box(Modifier.fillMaxSize()) {
         LazyColumn(contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (chats.isEmpty()) item { EmptyState("🤖", stringResource(R.string.no_chats), stringResource(R.string.empty_agent_body)) }
+            if (allChats.size > 1 || query.isNotEmpty()) item(key = "search") {
+                SearchPill(query, { query = it }, stringResource(R.string.search_chats_project), Modifier.fillMaxWidth().padding(bottom = 4.dp))
+            }
+            if (found != null && chats.isEmpty()) item(key = "none") {
+                Text(stringResource(R.string.no_results), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(14.dp))
+            }
+            if (allChats.isEmpty()) item { EmptyState("🤖", stringResource(R.string.no_chats), stringResource(R.string.empty_agent_body)) }
             items(chats, key = { it.id }) { c ->
                 GlassCard(Modifier.fillMaxWidth(), radius = 20.dp, onClick = { nav.navigate(Routes.chat(c.id)) }) {
                     Row(Modifier.padding(start = 14.dp, top = 10.dp, bottom = 10.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -117,6 +137,7 @@ private fun ChatsTab(nav: NavController, project: String) {
                                     modeLabel(c.mode) + " · " + (c.model ?: "") + " · " + DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(c.updatedAt)),
                                 style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1
                             )
+                            snippetOf[c.id]?.takeIf { query.isNotBlank() }?.let { sn -> SnippetText(sn, Modifier.padding(top = 3.dp)) }
                         }
                         if (c.background) Text(taskStateIcon(c.taskState), modifier = Modifier.padding(horizontal = 4.dp))
                         IconButton(onClick = { toRename = c }) { Icon(Icons.Default.Edit, stringResource(R.string.rename_chat)) }
@@ -151,7 +172,7 @@ private fun ChatsTab(nav: NavController, project: String) {
     }
     toDelete?.let { c ->
         ConfirmDialog(stringResource(R.string.delete_chat), c.title.ifBlank { stringResource(R.string.new_chat) }, stringResource(R.string.delete),
-            onConfirm = { app.agent.stop(c.id); scope.launch { app.db.chatDao().deleteChat(c.id); app.agent.checkpoints.deleteChat(c.id); app.agent.todos.delete(c.id) }; toDelete = null }, onDismiss = { toDelete = null })
+            onConfirm = { app.agent.stop(c.id); scope.launch { app.db.chatDao().deleteChat(c.id); app.agent.checkpoints.deleteChat(c.id); app.agent.todos.delete(c.id); app.agent.plans.delete(c.id) }; toDelete = null }, onDismiss = { toDelete = null })
     }
 }
 
@@ -254,3 +275,18 @@ private fun FilesTab(nav: NavController, project: String) {
 }
 
 fun taskStateIcon(s: String?) = when (s) { "queued" -> "⏳"; "running" -> "●"; "done" -> "✅"; "failed" -> "⚠"; "stopped" -> "⏹"; else -> "" }
+
+/** v1.4 batch 2: a session-search snippet with the matched words («…») highlighted. */
+@Composable
+fun SnippetText(snippet: String, modifier: Modifier = Modifier) {
+    val (text, ranges) = remember(snippet) { com.pocketagent.app.agent.SessionSearch.highlightRanges(snippet.replace('\n', ' ')) }
+    val accent = MaterialTheme.colorScheme.primary
+    val annotated = remember(text, ranges, accent) {
+        androidx.compose.ui.text.buildAnnotatedString {
+            append(text)
+            ranges.forEach { r -> addStyle(androidx.compose.ui.text.SpanStyle(color = accent, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold), r.first, r.last + 1) }
+        }
+    }
+    Text(annotated, style = MaterialTheme.typography.bodySmall.copy(textDirection = androidx.compose.ui.text.style.TextDirection.Content),
+        color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = modifier)
+}

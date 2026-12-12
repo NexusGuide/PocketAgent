@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material3.*
@@ -244,6 +245,61 @@ fun FlowRowCompat(modifier: Modifier = Modifier, spacing: androidx.compose.ui.un
                 var x = 0
                 r.forEach { p -> p.placeRelative(x, y); x += p.width + gap }
                 y += r.maxOf { it.height } + gap
+            }
+        }
+    }
+}
+
+/**
+ * v1.4 batch 2: the plan a Plan-mode run saved (.pocketagent/plans/…) — one compact card under the plan answer: file name,
+ * «ویرایش» (opens the editor) and the primary «ساختش کن / Build plan» (Agent mode, plan pinned, to-dos seeded).
+ * Once built it says the plan is pinned for the agent, with «برداشتن» to unpin.
+ */
+@Composable
+fun PlanCard(path: String, pinned: Boolean, canBuild: Boolean, onBuild: () -> Unit, onEdit: () -> Unit, onUnpin: () -> Unit) {
+    val g = LocalGlass.current
+    val cs = MaterialTheme.colorScheme
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(g.card).border(1.dp, g.stroke, RoundedCornerShape(16.dp))
+        .padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(28.dp).clip(RoundedCornerShape(9.dp)).background(g.accent.primary.copy(alpha = 0.14f)), contentAlignment = Alignment.Center) {
+                Icon(painterResource(R.drawable.ic_line_plan), null, Modifier.size(16.dp), tint = g.accent.primary)
+            }
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Text(stringResource(if (pinned) R.string.plan_card_pinned else R.string.plan_card_saved), style = MaterialTheme.typography.labelLarge, color = cs.onSurface, maxLines = 1)
+                Ltr { Text(path.substringAfterLast('/'), style = MaterialTheme.typography.labelSmall, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                    color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            PillButton(stringResource(R.string.plan_edit), onEdit, style = PillStyle.GHOST, small = true)
+            if (pinned) PillButton(stringResource(R.string.plan_unpin), onUnpin, style = PillStyle.GHOST, small = true)
+            else PillButton(stringResource(R.string.plan_build), onBuild, style = PillStyle.PRIMARY, small = true, enabled = canBuild)
+        }
+    }
+}
+
+/** v1.4 batch 2: the slash-command popup above the composer (name + one-line description + kind). */
+@Composable
+fun SlashPopup(items: List<com.pocketagent.app.agent.SlashCommands.Command>, onPick: (com.pocketagent.app.agent.SlashCommands.Command) -> Unit, modifier: Modifier = Modifier) {
+    if (items.isEmpty()) return
+    val g = LocalGlass.current
+    val cs = MaterialTheme.colorScheme
+    Column(modifier.fillMaxWidth().heightIn(max = 260.dp).clip(RoundedCornerShape(14.dp)).background(g.cardStrong).border(1.dp, g.stroke, RoundedCornerShape(14.dp))
+        .verticalScroll(androidx.compose.foundation.rememberScrollState())) {
+        items.forEach { c ->
+            Row(Modifier.fillMaxWidth().clickable { onPick(c) }.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Ltr { Text("/" + c.name, style = MaterialTheme.typography.bodyMedium, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace, color = cs.onSurface, maxLines = 1) }
+                Spacer(Modifier.width(10.dp))
+                Text(c.description, style = MaterialTheme.typography.bodySmall.forContent(c.description), color = cs.onSurfaceVariant, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                Spacer(Modifier.width(6.dp))
+                Text(stringResource(when (c.kind) {
+                    com.pocketagent.app.agent.SlashCommands.Kind.BUILTIN -> R.string.slash_kind_builtin
+                    com.pocketagent.app.agent.SlashCommands.Kind.SKILL -> R.string.slash_kind_skill
+                    com.pocketagent.app.agent.SlashCommands.Kind.CUSTOM -> R.string.slash_kind_custom
+                }), style = MaterialTheme.typography.labelSmall, color = cs.outline, maxLines = 1)
             }
         }
     }

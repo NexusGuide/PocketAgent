@@ -76,6 +76,8 @@ class AgentManager(
     val indexes: IndexManager,
     /** v1.4: the agent's to-do list per chat (todo_write), kept on disk */
     val todos: TodoStore = TodoStore(File(context.filesDir, "todos")),
+    /** v1.4 batch 2: each chat's plan file (.pocketagent/plans/…) and whether it is pinned into the Agent context */
+    val plans: PlanStore = PlanStore(File(context.filesDir, "plans")),
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + com.pocketagent.app.util.AppErrors.handler)
     private val jobs = java.util.concurrent.ConcurrentHashMap<Long, Job>()
@@ -206,7 +208,7 @@ class AgentManager(
         val projectAllowed = if (project != null && project in settings.state.value.alwaysRunProjects && cmd != null || title == "install_package" && project in settings.state.value.alwaysRunProjects)
             setOf(com.pocketagent.app.util.PermKind.COMMAND, com.pocketagent.app.util.PermKind.INSTALL, com.pocketagent.app.util.PermKind.DELETE, com.pocketagent.app.util.PermKind.NETWORK) else emptySet()
         val asking = if (policyChecked) ks.maxByOrNull { it.ordinal }
-            else com.pocketagent.app.util.PermPolicy.askingKind(permMode(), permAuto(), ks, allowedIn(cid0) + projectAllowed)
+            else com.pocketagent.app.util.PermPolicy.askingKindFor(title, permMode(), permAuto(), ks, allowedIn(cid0) + projectAllowed, settings.state.value.askBeforeSkills)
         if (asking == null) return@withLock true
         val d = CompletableDeferred<Boolean>()
         val (why, _) = com.pocketagent.app.util.ConfirmParts.why(message)
@@ -559,6 +561,7 @@ class AgentManager(
             root = projects.dir(project), skills = skills, memory = memory,
             secrets = { secure.secrets.value },
             confirm = { t, m -> askConfirm(t, m, chatId, project) },
+            askBeforeSkills = { settings.state.value.askBeforeSkills },
             codebaseSearch = { q, k -> indexes.search(project, projects.dir(project), q, k) },
             runCommand = { cmd, cwd, timeout, source, keep ->
                 if (chatId != null) liveCommand.update { it + (chatId to LiveCmd(null, cmd)) }
@@ -689,11 +692,11 @@ class AgentManager(
 
     // ------------------------------------------------------------------ mentions → context
 
-    suspend fun resolveMentions(project: String, text: String): String = withContext(Dispatchers.IO) {
+    suspend fun resolveMentions(project: String, text: String, chatId: Long? = null): String = withContext(Dispatchers.IO) {
         val root = projects.dir(project)
         val ex = executorFor(project)
         val sb = StringBuilder()
-        val plain = text.replace(Regex("@(file|folder|web|docs|git|diff|codebase|selection)(:\\S+)?"), " ").trim()
+        val plain = text.replace(Regex("@(${Mentions.KIND_ALT})(:\\S+)?"), " ").trim()
         for (m in Mentions.parse(text)) {
             try {
                 when (m.kind) {
@@ -717,6 +720,19 @@ class AgentManager(
                     "web", "docs" -> m.arg?.let { u -> sb.append("\n<${m.kind} url=\"$u\">\n").append(ex.execute("fetch_url", buildJsonObject { put("url", u) }.toString()).text.take(30_000)).append("\n</${m.kind}>\n") }
                     "codebase" -> sb.append("\n<codebase_search query=\"${plain.take(200)}\">\n").append(indexes.search(project, root, plain.ifBlank { text }, 8)).append("\n</codebase_search>\n")
                     "selection" -> pendingSelection.value[project]?.let { sb.append("\n<selection>\n").append(it).append("\n</selection>\n") }
+                    // v1.4 batch 2: more context sources
+                    "terminal" -> sb.append("\n").append(ContextSources.terminal(dao.lastTerminal(project, (m.arg?.toIntOrNull() ?: 1).coerceIn(1, 5)))).append("\n")
+                    "branch" -> if (GitService.isRepo(root)) {
+                        val b = GitService.branchDiff(root)
+                        sb.append("\n").append(ContextSources.branch(b.branch, b.base, b.commits, b.diff)).append("\n")
+                    } else sb.append("\n<branch>\n(the project is not a git repository)\n</branch>\n")
+                    "chat" -> {
+                        val other = m.arg?.removePrefix("#")?.toLongOrNull()?.let { dao.chat(it) }?.takeIf { it.id != chatId }
+                            ?: (if (m.arg == null) dao.otherChats(project, chatId ?: -1L, 1).firstOrNull() else null)
+                        if (other == null) sb.append("\n(could not find chat ${m.arg ?: ""})\n")
+                        else sb.append("\n").append(ContextSources.chat(other, dao.messages(other.id))).append("\n")
+                    }
+                    "rule" -> sb.append("\n").append(ContextSources.rules(Rules.loadProjectRules(root), m.arg)).append("\n")
                 }
             } catch (e: Exception) { sb.append("\n(could not resolve ${m.raw}: ${e.message})\n") }
         }
@@ -725,14 +741,16 @@ class AgentManager(
 
     // ------------------------------------------------------------------ public entry points
 
-    fun send(chatId: Long, text: String, attachments: List<Attachment> = emptyList(), selection: String? = null) {
+    /** [context]: extra text for the model only (v1.4 batch 2: slash commands, «Build plan»), stored with the message's context. */
+    fun send(chatId: Long, text: String, attachments: List<Attachment> = emptyList(), selection: String? = null, context: String? = null) {
         if (isRunning(chatId)) return
         start(chatId) {
             val chat0 = dao.chat(chatId) ?: return@start
             settings.lastEffort = com.pocketagent.app.llm.Effort.of(chat0.effort)   // v1.3: new chats start at the last-used effort
             status.update { it + (chatId to "context") }
             val general = isGeneral(chat0.projectName)
-            var extra = if (general) "" else resolveMentions(chat0.projectName, text)
+            var extra = if (general) "" else resolveMentions(chat0.projectName, text, chatId)
+            if (!context.isNullOrBlank()) extra = context.trim() + "\n" + extra
             if (selection != null && "@selection" !in text) extra = "<selection>\n$selection\n</selection>\n$extra"
             attachments.filterNot { it.mime.startsWith("image/") }.forEach { a ->
                 // read at most 64 KB (attachments can be large binaries); binary files are not inlined
@@ -1097,6 +1115,7 @@ class AgentManager(
         val modeText = when (mode) {
             AgentMode.ASK -> "MODE: ASK. Answer questions about the code. You can only use read-only tools; do not attempt to modify files."
             AgentMode.PLAN -> "MODE: PLAN. Investigate the code with read-only tools and then produce a clear, numbered implementation plan (files to change, what to change, risks). Do NOT modify any files. " +
+                "Write the final plan as markdown: a '# Title' line, a short goal, then a '## Steps' section with a numbered list (one step per line, each step one concrete change); the app saves it to .pocketagent/plans/ where the user can edit it and build it with one tap. " +
                 "When the request is ambiguous or a decision is the user's (scope, behaviour, trade-offs, which option), ask clarifying questions with ask_user (one question per call, 2-6 short options in the user's language) BEFORE writing the plan, instead of guessing or asking in plain text. " +
                 "Put the plan's steps in todo_write (all pending) so the user sees them as a checklist."
             AgentMode.AGENT -> "MODE: AGENT. You may read and modify files, run git operations, commands and use GitHub/MCP tools to complete the task end-to-end. Prefer edit_file for small changes and write_file for new files. Always read a file before editing it. The user reviews each file change and may reject it. Push, PR creation, commands and non-GET HTTP requests may require user confirmation. " +
@@ -1127,6 +1146,8 @@ class AgentManager(
             appendLine("Approvals: every run_command, write_file, delete_file, edit_file and git_push needs `summary` — one or two short, plain, non-technical sentences in the SAME language as the user's last message (Persian if they write Persian), saying what will happen and why, for someone who does not read code, e.g. \"I'll download the zirnevis project into a new folder and list its files, branches and tests. Nothing gets changed.\" run_command also takes `risk` (read_only | changes_files | network | deletes). Prefer small, single-purpose commands (one thing per call); do not chain many unrelated commands with `echo ===X===` separators. Use read_file / list_dir / search_code instead of cat / ls / grep. File writes, deletes and git_push also take a short `explanation`.")
             appendLine("Never end a turn by only announcing what you will do: do it with tools in the same turn, or give the final answer / ask a question.")
             appendLine("For a GitHub issue task: read the issue, create a branch (e.g. fix/issue-N), make the changes, git_commit, then github_create_pr with 'Fixes #N' in the body.")
+            appendLine("Earlier sessions: session_search finds what was said or decided in the user's past chats (instead of asking again)." +
+                if (mode == AgentMode.AGENT && !isSub) " When you finish a non-trivial procedure that will be needed again (build/release recipe, project workflow), offer to keep it by calling skill_create (the user approves it); improve an existing one with skill_patch." else "")
             if (!isSub && mode != AgentMode.ASK) appendLine("For large tasks you can delegate independent parts with spawn_subagent (they run in parallel). Give each call a DIFFERENT part (start its task with the part, e.g. \"UI + build: …\") and a short title in the user's language; never send the same task twice.")
             if (sk.isNotEmpty()) {
                 appendLine(); appendLine("# Skills (call load_skill(name) and follow it when a task matches):")
@@ -1146,6 +1167,10 @@ class AgentManager(
             if (!isSub && !chat.summary.isNullOrBlank()) { appendLine(); appendLine("# Summary of earlier conversation (compacted):"); appendLine(chat.summary) }
             // v1.4: the live to-do list (from todo_write) is always in the context, also after compaction or a restart
             if (!isSub && mode != AgentMode.ASK) Todos.systemSection(todos.get(chat.id)).takeIf { it.isNotEmpty() }?.let { appendLine(); appendLine(it) }
+            // v1.4 batch 2: the plan the user chose to build stays in the context every step (also after compaction)
+            if (mode == AgentMode.AGENT) plans.pinned(chat.id)?.let { st ->
+                Plans.resolve(root, st.path)?.takeIf { it.isFile }?.let { f -> appendLine(); appendLine(Plans.systemSection(st.path, runCatching { f.readText() }.getOrDefault(""))) }
+            }
         }
     }
 
@@ -1252,7 +1277,49 @@ class AgentManager(
         }
         val first = if (resumeStep != null) TaskResume.nextStep(resumeStep, com.pocketagent.app.llm.Effort.stepBudget(settings.state.value.maxSteps, com.pocketagent.app.llm.Effort.of(chat.effort), false)) else 1
         loop(io, chatId, null, mode, first)
+        if (mode == AgentMode.PLAN && !isGeneral(chat.projectName)) try { savePlan(chatId) } catch (e: CancellationException) { throw e } catch (e: Exception) {
+            com.pocketagent.app.util.AppErrors.log("save plan", e)
+        }
     }
+
+    /**
+     * v1.4 batch 2: after a Plan-mode run, saves its final answer as `.pocketagent/plans/<slug>.md` (re-planning in the same
+     * chat updates the same file) and adds the plan note that the chat shows as the plan card with «Build plan».
+     */
+    private suspend fun savePlan(chatId: Long) {
+        val chat = dao.chat(chatId) ?: return
+        val msgs = dao.messages(chatId)
+        val lastUser = msgs.lastOrNull { it.role == "user" } ?: return
+        val answer = msgs.lastOrNull { it.role == "assistant" && it.toolCallsJson.isNullOrBlank() && it.content.isNotBlank() }?.takeIf { it.id > lastUser.id } ?: return
+        if (msgs.any { it.id > answer.id && it.role != "system" }) return
+        if (!Plans.looksLikePlan(answer.content)) return
+        val root = projects.dir(chat.projectName)
+        val firstRequest = msgs.firstOrNull { it.role == "user" }?.content
+        val rel = withContext(Dispatchers.IO) { Plans.save(root, answer.content, firstRequest, plans.get(chatId)?.path) }
+        plans.put(chatId, PlanStore.State(rel, pinned = false))
+        dao.insertMessage(MessageEntity(chatId = chatId, role = "system", content = Plans.note(rel)))
+    }
+
+    /**
+     * v1.4 batch 2: «ساختش کن / Build plan» — reads the (possibly edited) plan file, switches the chat to Agent mode, pins
+     * the plan into the context, seeds the to-do list from its steps and starts the build.
+     */
+    suspend fun buildPlan(chatId: Long, rel: String): Boolean {
+        if (isRunning(chatId)) return false
+        val chat = dao.chat(chatId) ?: return false
+        val root = projects.dir(chat.projectName)
+        val f = Plans.resolve(root, rel)?.takeIf { it.isFile } ?: return false
+        val body = withContext(Dispatchers.IO) { f.readText() }
+        val seeded = Plans.seedTodos(body)
+        dao.updateChat(chat.copy(mode = AgentMode.AGENT.key))
+        plans.put(chatId, PlanStore.State(rel, pinned = true))
+        if (seeded != null) withContext(Dispatchers.IO) { todos.put(chatId, seeded) }
+        val fa = com.pocketagent.app.util.Bidi.hasRtl(dao.messages(chatId).lastOrNull { it.role == "user" }?.content ?: "") || com.pocketagent.app.util.Bidi.hasRtl(body)
+        send(chatId, if (fa) "ساختش کن" else "Build the plan", context = Plans.buildContext(rel, seeded?.size ?: 0))
+        return true
+    }
+
+    fun unpinPlan(chatId: Long) = plans.setPinned(chatId, false)
 
     /** After a restart: runs the last assistant turn's tool calls that never got a result (same approvals as before). */
     private suspend fun finishInterruptedCalls(io: ChatIo, chat: ChatEntity, mode: AgentMode) {
@@ -1437,6 +1504,7 @@ class AgentManager(
         if (tc.name == "request_connection") { requestConnection(io, tc); return }
         if (tc.name == AskUser.TOOL) { askUser(io, tc, mode); return }
         if (tc.name == "todo_write") { todoWrite(io, tc, mode); return }
+        if (tc.name == SessionSearch.TOOL) { sessionSearch(io, tc); return }
         val route = routes[tc.name]
         if (route == null && !ToolSpecs.allowed(mode, tc.name) || route != null && mode != AgentMode.AGENT) {
             io.onTool(tc, "Tool '${tc.name}' is not allowed in ${mode.key} mode.", true); return
@@ -1454,6 +1522,17 @@ class AgentManager(
         }
         val out = exec.execute(tc.name, tc.arguments)
         if (out.change == null) io.onTool(tc, out.text, out.isError) else io.onChange(tc, out.change, exec)
+    }
+
+    /** v1.4 batch 2 session_search: FTS over earlier chats (this project by default; never the chat that asks). */
+    private suspend fun sessionSearch(io: LoopIo, tc: ToolCall) {
+        val (args, err) = SessionSearch.parseArgs(tc.arguments)
+        if (args == null) { io.onTool(tc, "session_search: $err", true); return }
+        val cid = (io as? ChatIo)?.chatId ?: (io as? SubIo)?.parent?.chatId ?: -1L
+        val project = dao.chat(cid)?.projectName
+        val hits = try { dao.searchSessions(SessionSearch.ftsQuery(args.query)!!, if (args.allProjects) null else project, cid, args.limit) }
+            catch (e: Exception) { io.onTool(tc, "session_search failed: ${e.message}", true); return }
+        io.onTool(tc, SecretRedactor.redact(SessionSearch.render(args.query, hits) { isGeneral(it) }, secure.allSecretValues()), false)
     }
 
     /** v1.4 todo_write: replaces the chat's to-do list (stored per chat; the UI shows it as a progress card). */
@@ -1517,7 +1596,7 @@ class AgentManager(
         /** projectName of general (non-project) chats in the Chat section. Not a valid project name. */
         const val GENERAL = ":chat"
         /** Tools of general (non-project) chats: connections, the connected GitHub account and the web — all read-only. */
-        val GENERAL_TOOLS = setOf("request_connection", "github_list_repos", "github_read_repo", "web_search", "web_fetch")
+        val GENERAL_TOOLS = setOf("request_connection", "github_list_repos", "github_read_repo", "web_search", "web_fetch", "session_search")
         fun isGeneral(project: String) = project == GENERAL
     }
 }

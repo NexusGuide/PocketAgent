@@ -118,9 +118,22 @@ fun ChatScreen(nav: NavController, chatId: Long) {
 
     var projectFiles by remember { mutableStateOf<List<String>>(emptyList()) }
     var projectDirs by remember { mutableStateOf<List<String>>(emptyList()) }
+    // v1.4 batch 2: @chat / @rule suggestions and slash commands (built-ins, custom commands, skills)
+    var otherChats by remember { mutableStateOf<List<Pair<Long, String>>>(emptyList()) }
+    var ruleNames by remember { mutableStateOf<List<String>>(emptyList()) }
+    var slashCommands by remember { mutableStateOf(com.pocketagent.app.agent.SlashCommands.builtins) }
     LaunchedEffect(project) {
-        if (project != null && !AgentManager.isGeneral(project)) withContext(Dispatchers.IO) { projectFiles = app.projects.listFiles(project); projectDirs = app.projects.listDirs(project) }
+        if (project != null && !AgentManager.isGeneral(project)) withContext(Dispatchers.IO) {
+            projectFiles = app.projects.listFiles(project); projectDirs = app.projects.listDirs(project)
+            val root = app.projects.dir(project)
+            otherChats = dao.otherChats(project, chatId).map { it.id to it.title.ifBlank { "#" + it.id } }
+            ruleNames = runCatching { com.pocketagent.app.agent.ContextSources.ruleNames(com.pocketagent.app.agent.Rules.loadProjectRules(root)) }.getOrDefault(emptyList())
+            slashCommands = com.pocketagent.app.agent.SlashCommands.all(com.pocketagent.app.agent.SlashCommands.loadCustom(root), app.agent.skills.list(root))
+        } else if (project != null) slashCommands = com.pocketagent.app.agent.SlashCommands.builtins.filter { it.name == "new" || it.name == "compact" }
     }
+    val planStates by app.agent.plans.states.collectAsStateWithLifecycle()
+    LaunchedEffect(chatId) { withContext(Dispatchers.IO) { app.agent.plans.get(chatId) } }
+    val planState = planStates[chatId]
 
     val visible = remember(messages) { messages.filter { !(it.role == "assistant" && it.content.isBlank()) } }
     val byId = remember(visible) { visible.associateBy { it.id } }
@@ -256,7 +269,13 @@ fun ChatScreen(nav: NavController, chatId: Long) {
                                     onContinue = if (last && StepLimit.canContinue(seg.msgs, isRunning)) ({ app.agent.continueRun(chatId) }) else null,
                                     answer = { m -> msgRow(m) },
                                     onRetry = if (last && !isRunning) ({ app.agent.continueRun(chatId) }) else null,
-                                    todoCard = if (seg.key == todoSegKey && todoItems.isNotEmpty()) ({ TodoProgressCard(chatId, todoItems, liveNow) }) else null)
+                                    todoCard = if (seg.key == todoSegKey && todoItems.isNotEmpty()) ({ TodoProgressCard(chatId, todoItems, liveNow) }) else null,
+                                    planCard = if (general) null else ({ path ->
+                                        PlanCard(path, pinned = planState?.path == path && planState.pinned, canBuild = !isRunning,
+                                            onBuild = { scope.launch { if (!app.agent.buildPlan(chatId, path)) Toast.makeText(context, R.string.plan_missing, Toast.LENGTH_SHORT).show() } },
+                                            onEdit = { c?.let { nav.navigate(com.pocketagent.app.ui.Routes.editor(it.projectName, path)) } },
+                                            onUnpin = { scope.launch(Dispatchers.IO) { app.agent.unpinPlan(chatId) } })
+                                    }))
                                 if (liveNow && subs.isNotEmpty()) SubagentsCard(chatId, subs)
                                 if (bannerAnchor >= 0 && seg === segments.getOrNull(bannerAnchor))
                                     com.pocketagent.app.termux.TermuxBanner.visible(termuxBanner, chatId, general, true)?.let { iss ->
@@ -284,7 +303,14 @@ fun ChatScreen(nav: NavController, chatId: Long) {
             }
             // @-mention suggestions
             val token = Mentions.activeToken(input.text, input.selection.start)
-            val suggestions = remember(token, projectFiles, projectDirs) { mentionSuggestions(token, projectFiles, projectDirs) }
+            val suggestions = remember(token, projectFiles, projectDirs, otherChats, ruleNames) { mentionSuggestions(token, projectFiles, projectDirs, otherChats, ruleNames) }
+            // v1.4 batch 2: slash commands popup while the composer holds only "/word"
+            val slashToken = if (isRunning) null else com.pocketagent.app.agent.SlashCommands.activeToken(input.text, input.selection.start)
+            val slashItems = remember(slashToken, slashCommands) { com.pocketagent.app.agent.SlashCommands.suggest(slashToken, slashCommands) }
+            if (slashItems.isNotEmpty()) SlashPopup(slashItems, onPick = { cmd ->
+                val t = "/" + cmd.name + " "
+                input = TextFieldValue(t, TextRange(t.length))
+            }, modifier = Modifier.padding(horizontal = 8.dp))
             if (!general && token != null && suggestions.isNotEmpty()) Surface(tonalElevation = 3.dp, shape = RoundedCornerShape(10.dp), modifier = Modifier.padding(horizontal = 8.dp).fillMaxWidth().heightIn(max = 220.dp)) {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
                     suggestions.forEach { (label, insert) ->
@@ -324,6 +350,23 @@ fun ChatScreen(nav: NavController, chatId: Long) {
                     // v1.4: while the agent runs, Send answers a waiting question or queues the text for the next step (Stop is separate)
                     if (isRunning) {
                         if (t.isNotEmpty()) { voice.cancel(); input = TextFieldValue(""); scope.launch { app.agent.composerSend(chatId, t) } }
+                    } else if (com.pocketagent.app.agent.SlashCommands.resolve(t, slashCommands) != null) {
+                        // v1.4 batch 2: slash commands
+                        voice.cancel(); input = TextFieldValue("")
+                        when (val a = com.pocketagent.app.agent.SlashCommands.resolve(t, slashCommands)!!) {
+                            is com.pocketagent.app.agent.SlashCommands.Action.SwitchMode -> scope.launch {
+                                dao.chat(chatId)?.let { dao.updateChat(it.copy(mode = a.mode)) }
+                                if (a.followUp != null) app.agent.send(chatId, a.followUp, atts.takeReady(), selection)
+                                else Toast.makeText(context, context.getString(R.string.slash_mode_switched, modeName(context, a.mode)), Toast.LENGTH_SHORT).show()
+                            }
+                            com.pocketagent.app.agent.SlashCommands.Action.Compact -> app.agent.compactNow(chatId)
+                            is com.pocketagent.app.agent.SlashCommands.Action.NewChat -> scope.launch {
+                                val cc = c ?: return@launch
+                                val id = if (AgentManager.isGeneral(cc.projectName)) newGeneralChat(a.prompt) else newChat(cc.projectName, cc.mode, a.prompt)
+                                nav.navigate(com.pocketagent.app.ui.Routes.chat(id))
+                            }
+                            is com.pocketagent.app.agent.SlashCommands.Action.Prompt -> app.agent.send(chatId, a.display, atts.takeReady(), selection, context = a.context)
+                        }
                     } else if (atts.canSend(t)) {
                         voice.cancel()
                         app.agent.send(chatId, t, atts.takeReady(), selection); input = TextFieldValue("")
@@ -380,8 +423,10 @@ fun ChatScreen(nav: NavController, chatId: Long) {
     }
 }
 
+private fun modeName(context: android.content.Context, mode: String) = context.getString(when (mode) { "ask" -> R.string.mode_ask; "plan" -> R.string.mode_plan; else -> R.string.mode_agent })
+
 /** Suggestions for an @-token: kinds, then fuzzy file/folder matches. Returns (label, text to insert). */
-fun mentionSuggestions(token: String?, files: List<String>, dirs: List<String>): List<Pair<String, String>> {
+fun mentionSuggestions(token: String?, files: List<String>, dirs: List<String>, chats: List<Pair<Long, String>> = emptyList(), rules: List<String> = emptyList()): List<Pair<String, String>> {
     if (token == null || !token.startsWith("@")) return emptyList()
     val t = token.drop(1)
     fun fuzzy(q: String, list: List<String>) = list.mapNotNull { p -> Mentions.fuzzyScore(q, p)?.let { p to it } }.sortedByDescending { it.second }.take(30).map { it.first }
@@ -389,9 +434,13 @@ fun mentionSuggestions(token: String?, files: List<String>, dirs: List<String>):
         t.startsWith("file:") -> fuzzy(t.removePrefix("file:"), files).map { "📄 $it" to "@file:$it " }
         t.startsWith("folder:") -> fuzzy(t.removePrefix("folder:"), dirs).map { "📁 $it/" to "@folder:$it " }
         t.startsWith("web:") || t.startsWith("docs:") -> emptyList()
+        t.startsWith("chat:") -> t.removePrefix("chat:").let { q -> chats.filter { (id, title) -> q.isEmpty() || title.contains(q, true) || id.toString().startsWith(q) } }
+            .take(20).map { (id, title) -> "💬 $title" to "@chat:$id " }
+        t.startsWith("rule:") -> fuzzy(t.removePrefix("rule:"), rules).map { "📏 $it" to "@rule:$it " }
         else -> {
             val kinds = listOf("file:" to "📄 @file:", "folder:" to "📁 @folder:", "codebase" to "🔎 @codebase", "git" to "± @git (diff)",
-                "web:" to "🌐 @web:https://…", "docs:" to "📚 @docs:https://…", "selection" to "✂ @selection")
+                "web:" to "🌐 @web:https://…", "docs:" to "📚 @docs:https://…", "selection" to "✂ @selection",
+                "terminal" to "⌨ @terminal", "branch" to "⑂ @branch (diff vs main)", "chat:" to "💬 @chat:", "rule:" to "📏 @rule:")
                 .filter { it.first.startsWith(t, ignoreCase = true) || t.isEmpty() }
                 .map { (k, label) -> label to ("@" + k + if (k.endsWith(":")) "" else " ") }
             kinds + if (t.isNotEmpty()) fuzzy(t, files).take(12).map { "📄 $it" to "@file:$it " } else emptyList()
